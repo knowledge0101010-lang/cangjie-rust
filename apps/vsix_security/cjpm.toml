@@ -1,0 +1,12 @@
+[package]
+  cjc-version = "1.0.5"
+  name = "vsix_security"
+  description = "Open VSX / local VSIX security scanner — hash, manifest, JS patterns, native inventory"
+  version = "1.0.0"
+  output-type = "executable"
+  compile-option = ""
+  override-compile-option = ""
+  link-option = ""
+  package-configuration = {}
+
+[dependencies]

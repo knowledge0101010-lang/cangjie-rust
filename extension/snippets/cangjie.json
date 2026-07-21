@@ -1,0 +1,75 @@
+{
+  "Cangjie Hello": {
+    "prefix": "cjmain",
+    "body": [
+      "main(): Int64 {",
+      "\tprintln(\"${1:Hello, Cangjie}\")",
+      "\t0",
+      "}"
+    ],
+    "description": "Executable main() returning Int64"
+  },
+  "Cangjie Enum": {
+    "prefix": "cjenum",
+    "body": [
+      "enum ${1:Name} {",
+      "\t| ${2:A}",
+      "\t| ${3:B}(${4:Int64})",
+      "}"
+    ],
+    "description": "Algebraic enum with leading |"
+  },
+  "Cangjie Match": {
+    "prefix": "cjmatch",
+    "body": [
+      "match (${1:value}) {",
+      "\tcase ${2:A} => ${3:}",
+      "\tcase ${4:B(x)} => ${5:}",
+      "\tcase _ => ${6:}",
+      "}"
+    ],
+    "description": "match expression"
+  },
+  "Cangjie Struct": {
+    "prefix": "cjstruct",
+    "body": [
+      "struct ${1:Name} {",
+      "\tlet ${2:field}: ${3:String}",
+      "\tpublic init(${2:field}: ${3:String}) {",
+      "\t\tthis.${2:field} = ${2:field}",
+      "\t}",
+      "}"
+    ],
+    "description": "Value-type struct with init"
+  },
+  "Cangjie Class": {
+    "prefix": "cjclass",
+    "body": [
+      "class ${1:Name} {",
+      "\tvar ${2:name}: String",
+      "\tpublic init(${2:name}: String) {",
+      "\t\tthis.${2:name} = ${2:name}",
+      "\t}",
+      "}"
+    ],
+    "description": "Reference-type class"
+  },
+  "Cangjie Function": {
+    "prefix": "cjfunc",
+    "body": [
+      "func ${1:name}(${2:x}: ${3:Int64}): ${4:Int64} {",
+      "\t${5:x}",
+      "}"
+    ],
+    "description": "Named function with return type"
+  },
+  "Cangjie Package": {
+    "prefix": "cjpkg",
+    "body": [
+      "package ${1:my_pkg}",
+      "",
+      "import std.collection.*"
+    ],
+    "description": "Package + import header"
+  }
+}

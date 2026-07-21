@@ -1,0 +1,12 @@
+[package]
+  cjc-version = "1.0.5"
+  name = "asian_charset"
+  description = "Pan-Asian character taxonomy — commercial Cangjie demo from /Volumes/Untitled"
+  version = "1.0.0"
+  output-type = "executable"
+  compile-option = ""
+  override-compile-option = ""
+  link-option = ""
+  package-configuration = {}
+
+[dependencies]

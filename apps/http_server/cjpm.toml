@@ -1,0 +1,12 @@
+[package]
+  cjc-version = "1.0.5"
+  name = "http_server"
+  description = "Pure Cangjie HTTP/1.1 server — commercial port from cangjie-tau-pangu"
+  version = "1.0.0"
+  output-type = "executable"
+  compile-option = ""
+  override-compile-option = ""
+  link-option = ""
+  package-configuration = {}
+
+[dependencies]

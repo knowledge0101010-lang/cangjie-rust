@@ -1,0 +1,61 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Cangjie: Build playground",
+      "type": "shell",
+      "command": "export SDKROOT=\"${SDKROOT:-$(xcrun --sdk macosx --show-sdk-path)}\" && cjpm build",
+      "options": {
+        "cwd": "${workspaceFolder}/playground",
+        "env": {
+          "CANGJIE_HOME": "${config:cangjieCursor.sdkPath}",
+          "PATH": "${config:cangjieCursor.sdkPath}/bin:${config:cangjieCursor.sdkPath}/tools/bin:${env:PATH}",
+          "DYLD_LIBRARY_PATH": "${config:cangjieCursor.sdkPath}/runtime/lib/darwin_aarch64_cjnative:${config:cangjieCursor.sdkPath}/tools/lib:${env:DYLD_LIBRARY_PATH}"
+        }
+      },
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": ["$cangjie"]
+    },
+    {
+      "label": "Cangjie: Run playground",
+      "type": "shell",
+      "command": "export SDKROOT=\"${SDKROOT:-$(xcrun --sdk macosx --show-sdk-path)}\" && cjpm run",
+      "options": {
+        "cwd": "${workspaceFolder}/playground",
+        "env": {
+          "CANGJIE_HOME": "${config:cangjieCursor.sdkPath}",
+          "PATH": "${config:cangjieCursor.sdkPath}/bin:${config:cangjieCursor.sdkPath}/tools/bin:${env:PATH}",
+          "DYLD_LIBRARY_PATH": "${config:cangjieCursor.sdkPath}/runtime/lib/darwin_aarch64_cjnative:${config:cangjieCursor.sdkPath}/tools/lib:${env:DYLD_LIBRARY_PATH}"
+        }
+      },
+      "group": "test",
+      "problemMatcher": ["$cangjie"]
+    },
+    {
+      "label": "Cangjie: Test cj_gapfill",
+      "type": "shell",
+      "command": "export SDKROOT=\"${SDKROOT:-$(xcrun --sdk macosx --show-sdk-path)}\" && cjpm test",
+      "options": {
+        "cwd": "${workspaceFolder}/packages/cj_gapfill",
+        "env": {
+          "CANGJIE_HOME": "${config:cangjieCursor.sdkPath}",
+          "PATH": "${config:cangjieCursor.sdkPath}/bin:${config:cangjieCursor.sdkPath}/tools/bin:${env:PATH}",
+          "DYLD_LIBRARY_PATH": "${config:cangjieCursor.sdkPath}/runtime/lib/darwin_aarch64_cjnative:${config:cangjieCursor.sdkPath}/tools/lib:${env:DYLD_LIBRARY_PATH}"
+        }
+      },
+      "group": "test",
+      "problemMatcher": ["$cangjie"]
+    },
+    {
+      "label": "Extension: compile",
+      "type": "npm",
+      "script": "compile",
+      "path": "extension/",
+      "problemMatcher": ["$tsc"],
+      "group": "build"
+    }
+  ]
+}

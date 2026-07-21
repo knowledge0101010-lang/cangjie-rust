@@ -1,0 +1,12 @@
+[package]
+  cjc-version = "1.0.5"
+  name = "agent_lab"
+  description = "Tau-style agent loop in pure Cangjie — commercial lab from cangjie-tau-pangu"
+  version = "1.0.0"
+  output-type = "executable"
+  compile-option = ""
+  override-compile-option = ""
+  link-option = ""
+  package-configuration = {}
+
+[dependencies]
