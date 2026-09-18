@@ -1,0 +1,20 @@
+---
+description: Huawei official 仓颉编程语言 (Cangjie) rules — https://cangjie-lang.cn/
+globs: **/*.{cj,toml}
+alwaysApply: false
+---
+
+# 仓颉编程语言 — Cursor rules
+
+Official language: **仓颉编程语言 / Cangjie Programming Language** — https://cangjie-lang.cn/
+
+When editing `.cj` or `cjpm.toml`:
+
+1. SDK: `cangjieCursor.sdkPath` → `/Users/gojunjang/Projects/CJPLUK/sdk/cangjie-official-1.0.5/cangjie` (Huawei official 1.0.5).
+2. `main()` has no `func`. Other functions use `func`. Return types `: Type`. Subtyping `<:`.
+3. `let` immutable, `var` mutable. Block value = last expression.
+4. Always set `export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"` on macOS before `cjpm`/`cjc`.
+5. `cjpm build` / `run` / `test` from the `cjpm.toml` directory; `cjfmt -f file.cj`.
+6. Docs: Context7 `/websites/cangjie-lang_cn_1_0_0` (match 1.0.5).
+7. No Rust/Swift/Kotlin inventing (`fn`, `impl`, `print!`).
+8. CJPLUK `--enable-eh` / `stdx.effect` only when user explicitly requests experimental EH.

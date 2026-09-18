@@ -1,0 +1,274 @@
+{
+  "name": "cangjie",
+  "displayName": "仓颉编程语言",
+  "description": "Huawei official Cangjie Programming Language (仓颉编程语言) for Cursor — https://cangjie-lang.cn/ — syntax, LSP, cjpm, lint, format",
+  "version": "1.0.0",
+  "publisher": "local-cangjie",
+  "license": "Apache-2.0",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Debuggers",
+    "Other"
+  ],
+  "keywords": [
+    "cangjie",
+    "仓颉",
+    "창제",
+    "harmonyos",
+    "cjpm",
+    "cangjie"
+  ],
+  "activationEvents": [
+    "onLanguage:Cangjie",
+    "workspaceContains:**/*.cj",
+    "workspaceContains:**/cjpm.toml"
+  ],
+  "main": "./out/extension.js",
+  "icon": "media/icon.png",
+  "contributes": {
+    "languages": [
+      {
+        "id": "Cangjie",
+        "aliases": [
+          "Cangjie",
+          "仓颉",
+          "창제"
+        ],
+        "extensions": [
+          ".cj",
+          ".cj.macrocall"
+        ],
+        "configuration": "./syntaxes/language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "Cangjie",
+        "scopeName": "source.cj",
+        "path": "./syntaxes/Cangjie.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "Cangjie",
+        "path": "./snippets/cangjie.json"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "cangjieCursor",
+          "title": "仓颉编程语言",
+          "icon": "media/icon.png"
+        }
+      ]
+    },
+    "views": {
+      "cangjieCursor": [
+        {
+          "id": "cangjieCursor.demos",
+          "name": "Commercial Demos"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "仓颉编程语言",
+      "properties": {
+        "cangjieCursor.sdkPath": {
+          "type": "string",
+          "default": "",
+          "description": "Absolute path to Cangjie SDK root (directory containing envsetup.sh / bin/cjc). Empty = auto-detect."
+        },
+        "cangjieCursor.enableLsp": {
+          "type": "boolean",
+          "default": true,
+          "description": "Start Cangjie LSPServer for .cj files."
+        },
+        "cangjieCursor.autoBuildOnSave": {
+          "type": "boolean",
+          "default": false,
+          "description": "Run cjpm build when saving a .cj file inside a cjpm project."
+        },
+        "cangjieCursor.showWelcomeOnStartup": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show 仓颉编程语言 welcome once on first activation."
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "cangjieCursor.doctor",
+        "title": "仓颉: SDK Doctor",
+        "icon": "$(pulse)"
+      },
+      {
+        "command": "cangjieCursor.newProject",
+        "title": "仓颉: New Project (cjpm init)",
+        "icon": "$(new-folder)"
+      },
+      {
+        "command": "cangjieCursor.build",
+        "title": "仓颉: Build",
+        "icon": "$(tools)"
+      },
+      {
+        "command": "cangjieCursor.run",
+        "title": "仓颉: Run",
+        "icon": "$(play)"
+      },
+      {
+        "command": "cangjieCursor.test",
+        "title": "仓颉: Test",
+        "icon": "$(beaker)"
+      },
+      {
+        "command": "cangjieCursor.clean",
+        "title": "仓颉: Clean",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "cangjieCursor.lint",
+        "title": "仓颉: Lint (cjlint)",
+        "icon": "$(checklist)"
+      },
+      {
+        "command": "cangjieCursor.format",
+        "title": "仓颉: Format File",
+        "icon": "$(symbol-ruler)"
+      },
+      {
+        "command": "cangjieCursor.formatFolder",
+        "title": "仓颉: Format Folder",
+        "icon": "$(symbol-ruler)"
+      },
+      {
+        "command": "cangjieCursor.restartLsp",
+        "title": "仓颉: Restart Language Server"
+      },
+      {
+        "command": "cangjieCursor.openPlayground",
+        "title": "仓颉: Open Playground"
+      },
+      {
+        "command": "cangjieCursor.openDemo",
+        "title": "仓颉: Open Demo"
+      },
+      {
+        "command": "cangjieCursor.runDemo",
+        "title": "仓颉: Run Demo",
+        "icon": "$(play-circle)"
+      },
+      {
+        "command": "cangjieCursor.showWelcome",
+        "title": "仓颉: Welcome"
+      },
+      {
+        "command": "cangjieCursor.showProvenance",
+        "title": "仓颉: Show Provenance"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "cangjieCursor.build",
+        "key": "ctrl+shift+b",
+        "mac": "cmd+shift+b",
+        "when": "editorLangId == Cangjie || resourceFilename == cjpm.toml"
+      },
+      {
+        "command": "cangjieCursor.run",
+        "key": "ctrl+shift+r",
+        "mac": "cmd+shift+r",
+        "when": "editorLangId == Cangjie || resourceFilename == cjpm.toml"
+      },
+      {
+        "command": "cangjieCursor.format",
+        "key": "shift+alt+f",
+        "mac": "shift+option+f",
+        "when": "editorLangId == Cangjie"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "cangjieCursor.run",
+          "when": "editorLangId == Cangjie",
+          "group": "navigation@1"
+        },
+        {
+          "command": "cangjieCursor.build",
+          "when": "editorLangId == Cangjie",
+          "group": "navigation@2"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "cangjieCursor.format",
+          "when": "editorLangId == Cangjie",
+          "group": "1_modification"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "cangjieCursor.format",
+          "when": "editorLangId == Cangjie"
+        }
+      ]
+    },
+    "taskDefinitions": [
+      {
+        "type": "cangjie",
+        "required": [
+          "task"
+        ],
+        "properties": {
+          "task": {
+            "type": "string",
+            "enum": [
+              "build",
+              "run",
+              "test",
+              "clean"
+            ]
+          }
+        }
+      }
+    ],
+    "problemMatchers": [
+      {
+        "name": "cangjie",
+        "owner": "cangjie",
+        "fileLocation": [
+          "autoDetect",
+          "${workspaceFolder}"
+        ],
+        "pattern": {
+          "regexp": "^(.*\\.cj):(\\d+):(\\d+):\\s+(error|warning|note):\\s+(.*)$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "severity": 4,
+          "message": 5
+        }
+      }
+    ]
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "package": "vsce package --no-dependencies"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/vscode": "^1.85.0",
+    "@vscode/vsce": "^2.32.0",
+    "typescript": "^5.4.5"
+  }
+}
