@@ -92,11 +92,32 @@ def _word_replace(src: str, kr: str, en: str) -> str:
     return pattern.sub(en, src)
 
 
+def _already_parenthesized(expr: str) -> bool:
+    """expr 전체를 감싸는 괄호 한 쌍인지 검사한다. `(a) && (b)`는 False."""
+    if not (expr.startswith("(") and expr.endswith(")")):
+        return False
+    depth = 0
+    for i, ch in enumerate(expr):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i == len(expr) - 1
+    return False
+
+
+def _paren(expr: str) -> str:
+    """조건식을 창제 규격에 맞게 괄호로 감싼다. 이미 감싸여 있으면 중복하지 않는다."""
+    expr = expr.strip()
+    return expr if _already_parenthesized(expr) else f"({expr})"
+
+
 def _fix_if_imyun(src: str) -> str:
     # 만약 COND 이면 {  →  if (COND) {
     return re.sub(
         r"\bif\s+(.+?)\s+이면\s*\{",
-        lambda m: f"if ({m.group(1).strip()}) {{",
+        lambda m: f"if {_paren(m.group(1))} {{",
         src,
     )
 
@@ -105,13 +126,13 @@ def _fix_while_soz(src: str) -> str:
     # COND 동안 { → while (COND) {
     src = re.sub(
         r"(?<![0-9A-Za-z_])(.+?)\s+while\s*\{",
-        lambda m: f"while ({m.group(1).strip()}) {{",
+        lambda m: f"while {_paren(m.group(1))} {{",
         src,
     )
     # while COND { → while (COND) {
     src = re.sub(
         r"\bwhile\s+([^{\n]+)\s*\{",
-        lambda m: f"while ({m.group(1).strip()}) {{",
+        lambda m: f"while {_paren(m.group(1))} {{",
         src,
     )
     return src
@@ -164,6 +185,15 @@ def _fix_bare_if(src: str) -> str:
     return re.sub(r"\bif\s+([^{\n]+)\s*\{", repl, src)
 
 
+def _fix_bare_while(src: str) -> str:
+    # while COND { without parens (동안 already stripped)
+    return re.sub(
+        r"\bwhile\s+([^{\n]+)\s*\{",
+        lambda m: f"while {_paren(m.group(1))} {{",
+        src,
+    )
+
+
 def translate(source: str) -> str:
     masked, slots = _mask(source)
     out = masked
@@ -173,6 +203,7 @@ def translate(source: str) -> str:
     out = _word_replace(out, "이면", "")
     out = _fix_if_imyun(out)
     out = _fix_bare_if(out)
+    out = _fix_bare_while(out)
     out = _fix_while_soz(out)
     out = _fix_for_in(out)
     out = _fix_match(out)
@@ -284,9 +315,22 @@ def main(argv: list[str] | None = None) -> None:
 
     sub.add_parser("test", help="자체·골든 테스트")
 
+    j = sub.add_parser("java", help="화웨이 Gitee 규격 기반 자바(Java 17+) 최종 번역")
+    j.add_argument("input", type=Path)
+    j.add_argument("-o", "--output", type=Path)
+    j.add_argument("-c", "--class-name", default="Main", help="생성할 Java 클래스 이름")
+
     args = p.parse_args(argv)
     if args.cmd == "translate":
         out = translate_file(args.input)
+        if args.output:
+            args.output.write_text(out, encoding="utf-8")
+        else:
+            sys.stdout.write(out)
+    elif args.cmd == "java":
+        from .cjh_to_java import translate_to_java
+        src_text = args.input.read_text(encoding="utf-8")
+        out = translate_to_java(src_text, class_name=args.class_name)
         if args.output:
             args.output.write_text(out, encoding="utf-8")
         else:
