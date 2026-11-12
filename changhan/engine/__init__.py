@@ -320,6 +320,11 @@ def main(argv: list[str] | None = None) -> None:
     j.add_argument("-o", "--output", type=Path)
     j.add_argument("-c", "--class-name", default="Main", help="생성할 Java 클래스 이름")
 
+    jr = sub.add_parser("java-run", help="화웨이 Gitee 규격 자바 번역 후 입출력 자동 실행 및 피클 온톨로지 동기화")
+    jr.add_argument("input", type=Path)
+    jr.add_argument("-c", "--class-name", default="Main", help="생성할 Java 클래스 이름")
+    jr.add_argument("--no-sync", action="store_true", help="피클 온톨로지 동기화 생략")
+
     args = p.parse_args(argv)
     if args.cmd == "translate":
         out = translate_file(args.input)
@@ -335,6 +340,24 @@ def main(argv: list[str] | None = None) -> None:
             args.output.write_text(out, encoding="utf-8")
         else:
             sys.stdout.write(out)
+    elif args.cmd == "java-run":
+        from .cjh_to_java import translate_to_java
+        src_text = args.input.read_text(encoding="utf-8")
+        java_code = translate_to_java(src_text, class_name=args.class_name)
+        
+        sys.path.insert(0, "/workspace")
+        from pickle_core.java_async_sync_engine import JavaPickleAsyncSyncEngine
+        sync_engine = JavaPickleAsyncSyncEngine()
+        res = sync_engine.execute_and_sync_sync(str(args.input), java_code)
+        
+        if res["vm_result"]["stdout"]:
+            print(res["vm_result"]["stdout"])
+        if res["vm_result"]["stderr"]:
+            print(f"[Java Error] {res['vm_result']['stderr']}", file=sys.stderr)
+        
+        if not args.no_sync:
+            print(f"[피클 동기화 영수증 #{res['receipt_id']}] 상태: {res['status']} | 소요시간: {res['total_latency_us']}μs | 엔진: {res['vm_result']['engine']}", file=sys.stderr)
+        sys.exit(res["vm_result"]["exit_code"])
     elif args.cmd == "run":
         raise SystemExit(run_with_cjpm(args.input))
     elif args.cmd == "test":
