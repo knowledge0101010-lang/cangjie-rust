@@ -5,7 +5,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 EXT="$ROOT/extension"
 
 cd "$EXT"
-npm install
+# Reproducible install from the lockfile; never run dependency lifecycle scripts.
+npm ci --ignore-scripts
 npm run compile
 
 if command -v cursor >/dev/null 2>&1; then
@@ -16,8 +17,9 @@ else
   CODE=""
 fi
 
-npx vsce package --no-dependencies
-VSIX=$(ls -1 "$EXT"/cangjie-*.vsix | sort | tail -1)
+./node_modules/.bin/vsce package --no-dependencies
+VSIX=$(find "$EXT" -maxdepth 1 -name 'cangjie-*.vsix' -print | sort | tail -1)
+[[ -n "$VSIX" ]] || { echo "VSIX packaging produced no file" >&2; exit 1; }
 echo "Built: $VSIX"
 
 if [[ -n "$CODE" ]]; then

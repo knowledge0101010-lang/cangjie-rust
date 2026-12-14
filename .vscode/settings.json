@@ -1,5 +1,4 @@
 {
-  "cangjieCursor.sdkPath": "/Users/gojunjang/Projects/CJPLUK/sdk/cangjie-official-1.0.5/cangjie",
   "cangjieCursor.enableLsp": true,
   "files.associations": {
     "*.cj": "Cangjie"

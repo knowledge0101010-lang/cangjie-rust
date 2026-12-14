@@ -3,6 +3,15 @@ import { SdkInfo, buildSdkEnv } from "./sdk";
 
 const TERMINAL_NAME = "Cangjie";
 
+/**
+ * Quote a value as a single POSIX shell word.
+ * Double quotes alone still allow $(...), backticks, and $VAR expansion,
+ * so paths coming from the filesystem must never be interpolated that way.
+ */
+export function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
 export function getOrCreateTerminal(info: SdkInfo): vscode.Terminal {
   const existing = vscode.window.terminals.find((t) => t.name === TERMINAL_NAME);
   if (existing) {
@@ -25,7 +34,5 @@ export function runInTerminal(
   if (reveal) {
     term.show(true);
   }
-  // cd then run; quote paths for spaces
-  const q = (p: string) => `"${p.replace(/"/g, '\\"')}"`;
-  term.sendText(`cd ${q(cwd)} && ${command}`);
+  term.sendText(`cd ${shellQuote(cwd)} && ${command}`);
 }

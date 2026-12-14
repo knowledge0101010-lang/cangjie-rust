@@ -1,15 +1,14 @@
-# Cangjie Forge (창제 포지)
+# Cangjie Forge — Cursor용 창제(Cangjie) 개발 도구와 창한 한글 번역 엔진
 
-**화웨이 창제(Cangjie, 仓颉) 프로그래밍 언어를 위한 통합 개발·번역 워크스페이스**  
-Cursor 에디터 공식 확장 지원과 **창한(Changhan) 한글 표면 번역 엔진**이 완벽히 통합된 개발 환경입니다.
+Cangjie Forge는 화웨이 창제(Cangjie, 仓颉) 코드를 Cursor에서 다루기 위한 비공식 개발 워크스페이스입니다. 문법 강조·LSP·빌드/린트/포맷 명령을 제공하는 에디터 확장(`extension/`), 한글 표면 문법 `.cjh`를 창제 코드 `.cj`로 번역하는 창한(Changhan) 엔진(`changhan/`), 그리고 예제 앱·레슨·플레이그라운드를 한 저장소에서 관리합니다. 창제 SDK 자체는 포함하지 않으므로 별도로 설치한 SDK 경로를 지정해야 합니다.
 
 ---
 
 ## 🌟 핵심 구성 요소
 
 ### 1. Cursor 에디터 지원 (`extension/`)
-Huawei **official** [仓颉编程语言](https://cangjie-lang.cn/) 지원 도구 모음:
-- 문법 강조 (공식 TextMate `.cj`)
+Huawei [仓颉编程语言](https://cangjie-lang.cn/) SDK를 대상으로 한 비공식 지원 도구 모음:
+- 문법 강조 (TextMate `.cj`; 출처는 `PROVENANCE.md` 참고)
 - LSP 지원 (`LSPServer`)
 - Build / Run / Test / Lint (`cjpm` + `cjlint`)
 - Format (`cjfmt`)
@@ -17,8 +16,8 @@ Huawei **official** [仓颉编程语言](https://cangjie-lang.cn/) 지원 도구
 
 ### 2. 창한 (Changhan) — 한글 창제 번역 엔진 (`changhan/`, `./cjh`)
 창제(Cangjie) 언어 위에 올린 **완전 한글 개발 표면**:
-- `.cjh` (한글 창제 코드) → `cjh 번역` → `.cj` (공식 창제 코드)
-- `cjh test`: 100% 검증 완료
+- `.cjh` (한글 창제 코드) → `cjh translate` → `.cj` (창제 코드)
+- `cjh test`: 내장 자체·골든 테스트 실행
 - 카카오 API 및 AIOS 에이전트 연동 지원 (`changhan/examples/04_카카오_알림.cjh`)
 
 ```bash
@@ -29,7 +28,7 @@ Huawei **official** [仓颉编程语言](https://cangjie-lang.cn/) 지원 도구
 
 ### 3. Filebox & MCP 오퍼레이터 (`tools/deepseek-filebox/`)
 - SQLite 기반 가상 파일박스 인덱싱 및 MCP 서버
-- 비-Windows 헤드리스 가상 해상도 오퍼레이터 지원 (17개 테스트 전원 통과)
+- 비-Windows 헤드리스 가상 해상도 오퍼레이터 지원
 
 ---
 
@@ -44,8 +43,11 @@ Huawei **official** [仓颉编程语言](https://cangjie-lang.cn/) 지원 도구
 
 # 3. 도구 모음 테스트
 cd tools/deepseek-filebox && python3 -m pytest tests/
+
+# 4. 설치·네트워크 없이 로컬 정적 검증 (셸/JSON/TOML/Python, 창한 자체 테스트)
+./scripts/verify-local.sh
 ```
 
 ## 라이선스 및 고지
-- 창제 언어 공식 SDK 저작권은 Huawei에 있으며, 본 프로젝트는 개발자 생산성 향상을 위한 통합 도구 모음입니다.
+- 이 프로젝트는 Huawei의 공식 제품이 아닙니다. 창제 언어와 SDK의 권리는 Huawei에 있으며, SDK는 별도로 설치해야 합니다.
 - 창한(Changhan) 엔진은 독자적인 한글 DSL 번역 계층입니다.

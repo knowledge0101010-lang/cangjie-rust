@@ -5,7 +5,7 @@ import { DemoTreeProvider, findDemo } from "./demos";
 import { restartLsp, startLsp, stopLsp } from "./lsp";
 import { activeOrWorkspaceRoot, pickNewProjectDir } from "./project";
 import { doctorReport, getSdkInfo } from "./sdk";
-import { runInTerminal } from "./terminal";
+import { runInTerminal, shellQuote } from "./terminal";
 
 let statusBar: vscode.StatusBarItem;
 let extContext: vscode.ExtensionContext;
@@ -188,7 +188,7 @@ async function lintProject(): Promise<void> {
     return;
   }
   const cjlint = path.join(path.dirname(info.cjpm), "cjlint");
-  runInTerminal(info, root, `"${cjlint}" -f "${src.replace(/"/g, '\\"')}" || "${cjlint}" "${src.replace(/"/g, '\\"')}"`);
+  runInTerminal(info, root, `${shellQuote(cjlint)} -f ${shellQuote(src)} || ${shellQuote(cjlint)} ${shellQuote(src)}`);
 }
 
 async function newProject(): Promise<void> {
@@ -205,11 +205,10 @@ async function newProject(): Promise<void> {
     return;
   }
   fs.mkdirSync(picked.dir, { recursive: true });
-  const q = (p: string) => `"${p.replace(/"/g, '\\"')}"`;
   runInTerminal(
     info,
     path.dirname(picked.dir),
-    `cjpm init --name ${picked.name} --path ${q(picked.dir)} --type=executable`,
+    `cjpm init --name ${shellQuote(picked.name)} --path ${shellQuote(picked.dir)} --type=executable`,
   );
   const open = await vscode.window.showInformationMessage(
     `Creating ${picked.name}… Open folder when init finishes?`,
@@ -235,7 +234,7 @@ async function formatActive(): Promise<void> {
   await editor.document.save();
   const file = editor.document.uri.fsPath;
   const cwd = path.dirname(file);
-  runInTerminal(info, cwd, `cjfmt -f "${file.replace(/"/g, '\\"')}"`);
+  runInTerminal(info, cwd, `cjfmt -f ${shellQuote(file)}`);
   setTimeout(() => {
     void vscode.commands.executeCommand("workbench.action.files.revert");
   }, 800);
@@ -251,7 +250,7 @@ async function formatFolder(): Promise<void> {
     return;
   }
   const src = fs.existsSync(path.join(root, "src")) ? path.join(root, "src") : root;
-  runInTerminal(info, root, `cjfmt -d "${src.replace(/"/g, '\\"')}"`);
+  runInTerminal(info, root, `cjfmt -d ${shellQuote(src)}`);
 }
 
 async function restartLspCmd(): Promise<void> {

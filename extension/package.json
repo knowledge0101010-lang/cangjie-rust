@@ -1,7 +1,7 @@
 {
   "name": "cangjie",
   "displayName": "仓颉编程语言",
-  "description": "Huawei official Cangjie Programming Language (仓颉编程语言) for Cursor — https://cangjie-lang.cn/ — syntax, LSP, cjpm, lint, format",
+  "description": "Unofficial Cursor support for the Huawei Cangjie Programming Language (仓颉编程语言): syntax, LSP, cjpm, lint, and format. Requires a separately installed Cangjie SDK.",
   "version": "1.0.0",
   "publisher": "local-cangjie",
   "license": "Apache-2.0",
