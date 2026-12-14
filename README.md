@@ -27,17 +27,28 @@
 
 ## 빠른 시작
 
+SDK 없이 번역 엔진만 검증할 수 있습니다 (Python 3.11+, 표준 라이브러리만):
+
 ```bash
-# 공식 창제 SDK 1.0.5 필요 (cjpm / cjc)
+./cjh test                                  # 자체·골든 테스트 (SDK 불필요)
+./cjh translate examples/01_안녕.cjh        # .cj 변환 결과만 출력
+bash scripts/verify.sh --light              # 파이썬 검증만
+bash scripts/verify.sh                      # cargo/cjpm이 있으면 함께, 없으면 건너뜀
+```
+
+예제를 실제로 실행하려면 공식 창제 SDK 1.0.5(`cjpm`/`cjc`)가 필요합니다:
+
+```bash
 export CANGJIE_HOME=/path/to/cangjie-official-1.0.5/cangjie
 export PATH="$CANGJIE_HOME/bin:$CANGJIE_HOME/tools/bin:$PATH"
 
-./cjh test
 ./cjh run examples/01_안녕.cjh
 # → 안녕하세요
-
-bash scripts/verify.sh   # 전체 검증
 ```
+
+`run`은 추적 중인 `smoke_proj/src/main.cj`를 변환본으로 덮어씁니다.
+SDK 환경 스크립트를 쓰려면 `CHANGHAN_ENVSETUP=/path/to/envsetup.sh`로
+명시적으로 지정하세요 (자동 탐색·실행하지 않습니다).
 
 ## 문서
 
@@ -48,6 +59,8 @@ bash scripts/verify.sh   # 전체 검증
 | [spec/KEYWORD_MAP.md](spec/KEYWORD_MAP.md) | 한글 ↔ 창제 키워드 대응 |
 | [spec/CANGJIE_VS_RUST.md](spec/CANGJIE_VS_RUST.md) | 창제 ≠ 러스트 / 한 |
 | [SCORE.md](SCORE.md) | 호스트 채택 결과 |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | 이관 이후 기여 안내 (활성 개발은 cangjie-forge) |
+| [SECURITY.md](SECURITY.md) | 보안 신고·신뢰 경계 |
 
 ## 하지 않는 일
 

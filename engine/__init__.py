@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 import argparse
+import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -206,14 +208,15 @@ def run_with_cjpm(cjh: Path, *, envsetup: Path | None = None) -> int:
             encoding="utf-8",
         )
 
+    # SDK env script is opt-in only: pass envsetup= or set CHANGHAN_ENVSETUP.
+    # (Previously a personal relative path was auto-sourced if it happened to
+    # exist next to the clone; an archive repo must not execute neighbour files.)
+    if envsetup is None and os.environ.get("CHANGHAN_ENVSETUP"):
+        envsetup = Path(os.environ["CHANGHAN_ENVSETUP"])
     bash = "set -euo pipefail\n"
     if envsetup and envsetup.exists():
-        bash += f"source '{envsetup}'\n"
-    else:
-        default = ROOT.parents[1] / "system" / "untitled-bridge" / "envsetup-mac105.sh"
-        if default.exists():
-            bash += f"source '{default}'\n"
-    bash += f"cd '{proj}' && cjpm build && cjpm run\n"
+        bash += f"source {shlex.quote(str(envsetup))}\n"
+    bash += f"cd {shlex.quote(str(proj))} && cjpm build && cjpm run\n"
     return subprocess.call(["bash", "-lc", bash])
 
 
@@ -271,7 +274,7 @@ def _self_test() -> None:
     print("ok")
 
 
-def main(argv: list[str] | None = None) -> None:
+def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="cjh", description="창한: 한글 → 창제 번역 엔진")
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -285,17 +288,25 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("test", help="자체·골든 테스트")
 
     args = p.parse_args(argv)
+    if args.cmd in ("translate", "run") and not args.input.is_file():
+        print(f"파일 없음: {args.input}", file=sys.stderr)
+        return 1
     if args.cmd == "translate":
         out = translate_file(args.input)
         if args.output:
-            args.output.write_text(out, encoding="utf-8")
+            try:
+                args.output.write_text(out, encoding="utf-8")
+            except OSError as e:
+                print(f"출력 실패: {e}", file=sys.stderr)
+                return 1
         else:
             sys.stdout.write(out)
-    elif args.cmd == "run":
-        raise SystemExit(run_with_cjpm(args.input))
-    elif args.cmd == "test":
-        _self_test()
+        return 0
+    if args.cmd == "run":
+        return run_with_cjpm(args.input)
+    _self_test()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
