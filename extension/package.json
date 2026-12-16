@@ -1,8 +1,8 @@
 {
   "name": "cangjie",
   "displayName": "仓颉编程语言",
-  "description": "Unofficial Cursor support for the Huawei Cangjie Programming Language (仓颉编程语言): syntax, LSP, cjpm, lint, and format. Requires a separately installed Cangjie SDK.",
-  "version": "1.0.0",
+  "description": "Unofficial Cursor support for the Huawei Cangjie Programming Language (仓颉编程语言): syntax, LSP, cjpm, lint, and format. Requires a separately installed Cangjie SDK. (Windows / macOS / Linux)",
+  "version": "1.1.0",
   "publisher": "local-cangjie",
   "license": "Apache-2.0",
   "engines": {
@@ -80,7 +80,7 @@
         "cangjieCursor.sdkPath": {
           "type": "string",
           "default": "",
-          "description": "Absolute path to Cangjie SDK root (directory containing envsetup.sh / bin/cjc). Empty = auto-detect."
+          "description": "Absolute path to the Cangjie SDK root (contains bin/cjc[.exe], tools/bin/cjpm[.exe], envsetup.sh or envsetup.ps1). Empty = auto-detect (CANGJIE_HOME, C:\\cangjie on Windows, official macOS path)."
         },
         "cangjieCursor.enableLsp": {
           "type": "boolean",
@@ -260,7 +260,8 @@
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
-    "package": "vsce package --no-dependencies"
+    "package": "vsce package --no-dependencies",
+    "test": "npm run compile && node test/shell-helpers.js"
   },
   "dependencies": {
     "vscode-languageclient": "^9.0.1"

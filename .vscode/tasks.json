@@ -13,6 +13,16 @@
           "DYLD_LIBRARY_PATH": "${config:cangjieCursor.sdkPath}/runtime/lib/darwin_aarch64_cjnative:${config:cangjieCursor.sdkPath}/tools/lib:${env:DYLD_LIBRARY_PATH}"
         }
       },
+      "windows": {
+        "command": "if not defined CANGJIE_HOME set \"CANGJIE_HOME=${config:cangjieCursor.sdkPath}\"\nset \"PATH=%CANGJIE_HOME%\\bin;%CANGJIE_HOME%\\tools\\bin;%CANGJIE_HOME%\\runtime\\lib\\windows_x86_64_cjnative;%PATH%\"\ncjpm build",
+        "options": {
+          "cwd": "${workspaceFolder}/playground",
+          "shell": {
+            "executable": "C:\\Windows\\System32\\cmd.exe",
+            "args": ["/d", "/c"]
+          }
+        }
+      },
       "group": {
         "kind": "build",
         "isDefault": true
@@ -31,6 +41,16 @@
           "DYLD_LIBRARY_PATH": "${config:cangjieCursor.sdkPath}/runtime/lib/darwin_aarch64_cjnative:${config:cangjieCursor.sdkPath}/tools/lib:${env:DYLD_LIBRARY_PATH}"
         }
       },
+      "windows": {
+        "command": "if not defined CANGJIE_HOME set \"CANGJIE_HOME=${config:cangjieCursor.sdkPath}\"\nset \"PATH=%CANGJIE_HOME%\\bin;%CANGJIE_HOME%\\tools\\bin;%CANGJIE_HOME%\\runtime\\lib\\windows_x86_64_cjnative;%PATH%\"\ncjpm run",
+        "options": {
+          "cwd": "${workspaceFolder}/playground",
+          "shell": {
+            "executable": "C:\\Windows\\System32\\cmd.exe",
+            "args": ["/d", "/c"]
+          }
+        }
+      },
       "group": "test",
       "problemMatcher": ["$cangjie"]
     },
@@ -44,6 +64,16 @@
           "CANGJIE_HOME": "${config:cangjieCursor.sdkPath}",
           "PATH": "${config:cangjieCursor.sdkPath}/bin:${config:cangjieCursor.sdkPath}/tools/bin:${env:PATH}",
           "DYLD_LIBRARY_PATH": "${config:cangjieCursor.sdkPath}/runtime/lib/darwin_aarch64_cjnative:${config:cangjieCursor.sdkPath}/tools/lib:${env:DYLD_LIBRARY_PATH}"
+        }
+      },
+      "windows": {
+        "command": "if not defined CANGJIE_HOME set \"CANGJIE_HOME=${config:cangjieCursor.sdkPath}\"\nset \"PATH=%CANGJIE_HOME%\\bin;%CANGJIE_HOME%\\tools\\bin;%CANGJIE_HOME%\\runtime\\lib\\windows_x86_64_cjnative;%PATH%\"\ncjpm test",
+        "options": {
+          "cwd": "${workspaceFolder}/packages/cj_gapfill",
+          "shell": {
+            "executable": "C:\\Windows\\System32\\cmd.exe",
+            "args": ["/d", "/c"]
+          }
         }
       },
       "group": "test",

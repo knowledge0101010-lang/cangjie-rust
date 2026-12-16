@@ -5,7 +5,7 @@ import { DemoTreeProvider, findDemo } from "./demos";
 import { restartLsp, startLsp, stopLsp } from "./lsp";
 import { activeOrWorkspaceRoot, pickNewProjectDir } from "./project";
 import { doctorReport, getSdkInfo } from "./sdk";
-import { runInTerminal, shellQuote } from "./terminal";
+import { invokeCommand, quotePath, runInTerminal } from "./terminal";
 
 let statusBar: vscode.StatusBarItem;
 let extContext: vscode.ExtensionContext;
@@ -183,12 +183,14 @@ async function lintProject(): Promise<void> {
     return;
   }
   const src = fs.existsSync(path.join(root, "src")) ? path.join(root, "src") : root;
-  if (!fs.existsSync(info.cjfmt.replace("cjfmt", "cjlint")) && !fs.existsSync(path.join(path.dirname(info.cjpm), "cjlint"))) {
-    void vscode.window.showWarningMessage("cjlint not found in SDK tools/bin");
+  if (!fs.existsSync(info.cjlint)) {
+    void vscode.window.showWarningMessage(
+      `cjlint not found in SDK tools/bin (${info.cjlint})`,
+    );
     return;
   }
-  const cjlint = path.join(path.dirname(info.cjpm), "cjlint");
-  runInTerminal(info, root, `${shellQuote(cjlint)} -f ${shellQuote(src)} || ${shellQuote(cjlint)} ${shellQuote(src)}`);
+  // cjlint accepts a file or a directory after -f.
+  runInTerminal(info, root, invokeCommand(info.cjlint, ["-f", quotePath(src)]));
 }
 
 async function newProject(): Promise<void> {
@@ -208,7 +210,14 @@ async function newProject(): Promise<void> {
   runInTerminal(
     info,
     path.dirname(picked.dir),
-    `cjpm init --name ${shellQuote(picked.name)} --path ${shellQuote(picked.dir)} --type=executable`,
+    invokeCommand(info.cjpm, [
+      "init",
+      "--name",
+      picked.name,
+      "--path",
+      quotePath(picked.dir),
+      "--type=executable",
+    ]),
   );
   const open = await vscode.window.showInformationMessage(
     `Creating ${picked.name}… Open folder when init finishes?`,
@@ -234,7 +243,7 @@ async function formatActive(): Promise<void> {
   await editor.document.save();
   const file = editor.document.uri.fsPath;
   const cwd = path.dirname(file);
-  runInTerminal(info, cwd, `cjfmt -f ${shellQuote(file)}`);
+  runInTerminal(info, cwd, invokeCommand(info.cjfmt, ["-f", quotePath(file)]));
   setTimeout(() => {
     void vscode.commands.executeCommand("workbench.action.files.revert");
   }, 800);
@@ -250,7 +259,7 @@ async function formatFolder(): Promise<void> {
     return;
   }
   const src = fs.existsSync(path.join(root, "src")) ? path.join(root, "src") : root;
-  runInTerminal(info, root, `cjfmt -d ${shellQuote(src)}`);
+  runInTerminal(info, root, invokeCommand(info.cjfmt, ["-d", quotePath(src)]));
 }
 
 async function restartLspCmd(): Promise<void> {
@@ -327,7 +336,8 @@ async function runDemo(id?: string): Promise<void> {
     void vscode.window.showErrorMessage(`Missing ${entry.relativeDir}/cjpm.toml`);
     return;
   }
-  runInTerminal(info, dir, "cjpm build && cjpm run");
+  // Two steps: build must succeed before the demo runs.
+  runInTerminal(info, dir, ["cjpm build", "cjpm run"]);
 }
 
 async function showWelcome(): Promise<void> {
