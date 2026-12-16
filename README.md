@@ -1,5 +1,10 @@
 # Cangjie Forge — Cursor용 창제(Cangjie) 개발 도구와 창한 한글 번역 엔진
 
+> ## 🔀 통합 정본 안내 — `cangjie-rust`
+>
+> 2026-12-16에 이 저장소와 `changhan-bridge`의 자산은 단일 정본 **`cangjie-rust`**(Cangjie-Rust; 로컬 `work/changjie-arkts-rust/`, 원격 예정 `knowledge0101010-lang/cangjie-rust`)로 **완전히 통합**되었습니다.
+> 이 저장소는 이력 보존용이며, 신규 개발·검증(FDE 단일 진입점 `./fde`, 5관문 원장, CodeArts SDD 문서)은 `cangjie-rust`에서 진행합니다.
+
 Cangjie Forge는 화웨이 창제(Cangjie, 仓颉) 코드를 Cursor에서 다루기 위한 비공식 개발 워크스페이스입니다. 문법 강조·LSP·빌드/린트/포맷 명령을 제공하는 에디터 확장(`extension/`), 한글 표면 문법 `.cjh`를 창제 코드 `.cj`로 번역하는 창한(Changhan) 엔진(`changhan/`), 그리고 예제 앱·레슨·플레이그라운드를 한 저장소에서 관리합니다. 창제 SDK 자체는 포함하지 않으므로 별도로 설치한 SDK 경로를 지정해야 합니다.
 
 ---
