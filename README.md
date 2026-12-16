@@ -1,17 +1,16 @@
 # 창한 (Changhan)
 
-> ## 🔀 통합 안내 — 이후 개발은 Cangjie Forge(창제 포지)에서 이어집니다
+> ## 🔀 통합 정본 안내 — `cangjie-rust`
 >
-> 이 저장소의 자산은 상위 통합 저장소 **[knowledge0101010-lang/cangjie-forge](https://github.com/knowledge0101010-lang/cangjie-forge)** 로 **전면 이관되어 완전히 통합**되었습니다.
+> 이 저장소의 자산은 2026-12-16에 단일 정본 **`cangjie-rust`**(Cangjie-Rust; 로컬 `work/changjie-arkts-rust/`, 원격 예정 `knowledge0101010-lang/cangjie-rust`)로 **전면 병합**되었습니다(구 통합 경로: 2026-11-12 `cangjie-forge` PR #4).
 >
 > | 항목 | 내용 |
 > |------|------|
 > | **이관 범위** | 창한 번역 엔진(`changhan/engine`, `cjh` CLI), 예제(`changhan/examples/`), 골든 테스트, 스펙 문서 전체 |
-> | **병합 경로** | [PR #4 — feat: merge changhan-bridge into cangjie-forge](https://github.com/knowledge0101010-lang/cangjie-forge/pull/4) · 2026-11-12 `main` 병합 완료 |
-> | **통합 후 위치** | `cangjie-forge/changhan/` + 저장소 루트의 `./cjh` 래퍼 |
-> | **이후 개발** | Java 17+ → 창제 변환기(J2CJ/CJMP) 등 **모든 활성 개발은 `cangjie-forge`에서 진행**됩니다 |
+> | **통합 후 위치** | `cangjie-rust`의 `changhan/` + 저장소 루트의 `./cjh` 래퍼 |
+> | **이후 개발** | FDE 단일 진입점 `./fde`, 5관문 원장, CodeArts SDD 문서를 포함한 **모든 활성 개발은 `cangjie-rust`에서 진행**됩니다 |
 >
-> 이 저장소는 이력 보존용입니다. **신규 이슈·PR·기능 추가는 `cangjie-forge`로** 보내 주세요.
+> 이 저장소는 이력 보존용입니다. **신규 이슈·PR·기능 추가는 `cangjie-rust`로** 보내 주세요.
 
 > **Notice:** **창한 (Changhan)** targets the **Cangjie programming language (창제)**.  
 > It is not the upstream owner/originator of Cangjie (창제); the SDK is not redistributed here. See [`NOTICE.md`](./NOTICE.md).
