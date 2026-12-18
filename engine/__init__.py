@@ -263,7 +263,17 @@ def _self_test() -> None:
     print("ok")
 
 
+def _force_utf8_stdio() -> None:
+    # Translated .cj output and CLI messages are UTF-8 regardless of the host locale.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8")
+        except (AttributeError, ValueError):
+            pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _force_utf8_stdio()
     p = argparse.ArgumentParser(prog="cjh", description="translate .cjh to .cj")
     sub = p.add_subparsers(dest="cmd", required=True)
 
