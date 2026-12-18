@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# cangjie-rust — FDE 단일 진입점 (전방배치 엔지니어 운영)
+#
+# 관문·원장 설계: docs/sdd/02-5관문-원장.md
+# 원장: .fde/ledger.jsonl  (cangjie/.cj-harness/history.jsonl 과 동일 스키마 + note)
+#
+# 사용:
+#   ./fde gate [1-5|all]   관문 실행 (기본 all) — 결과는 원장에 자동 기록
+#   ./fde ledger           원장 요약 (관문별 통과율·최근 기록)
+#   ./fde status           도구체인 감지 + 최근 관문 상태
+#   ./fde sdd              SDD 문서 인덱스 경로
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+cd "$ROOT"
+LEDGER="$ROOT/.fde/ledger.jsonl"
+mkdir -p "$ROOT/.fde"
+touch "$LEDGER"
+
+now() { date "+%Y-%m-%d %H:%M:%S"; }
+
+# 관문 정의: 번호|이름|명령
+GATE1_DESC="정적 검증 — 셸 문법·JSON/TOML·파이썬 컴파일·창한 자체 시험 (scripts/verify-local.sh)"
+GATE2_DESC="창한 골든 — 한글 표면 번역 엔진 자체·골든 테스트 (./cjh test)"
+GATE3_DESC="창제 빌드 — hwsearchcj 네이티브 코어 빌드 (cangjie/ cjpm build)"
+GATE4_DESC="창제 시험 — hwsearchcj 단위 테스트 (cangjie/ cjpm test)"
+GATE5_DESC="도구·게이트 회귀 — Node 도구·확장 테스트 + cjcheck(FMT+BUILD+TEST) (npm test:node + gates)"
+
+run_gate() { # $1=번호 $2=설명, 나머지=명령
+  local num="$1" desc="$2"; shift 2
+  local t0 t1 ms
+  echo ""
+  echo "== 관문$num: $desc"
+  t0=$(date +%s%3N)
+  if "$@" > "$ROOT/.fde/gate$num.log" 2>&1; then
+    t1=$(date +%s%3N); ms=$((t1 - t0))
+    printf '{"ts":"%s","gate":"관문%s","ok":true,"ms":%s,"note":"%s"}\n' "$(now)" "$num" "$ms" "$desc" >> "$LEDGER"
+    echo "   PASS (${ms}ms)"
+    return 0
+  else
+    t1=$(date +%s%3N); ms=$((t1 - t0))
+    printf '{"ts":"%s","gate":"관문%s","ok":false,"ms":%s,"note":"%s"}\n' "$(now)" "$num" "$ms" "$desc" >> "$LEDGER"
+    echo "   FAIL (${ms}ms) — 로그: .fde/gate$num.log"
+    return 1
+  fi
+}
+
+cmd_gate() {
+  local sel="${1:-all}" failed=0
+  case "$sel" in
+    1) run_gate 1 "$GATE1_DESC" bash scripts/verify-local.sh || failed=1 ;;
+    2) run_gate 2 "$GATE2_DESC" bash cjh test || failed=1 ;;
+    3) run_gate 3 "$GATE3_DESC" bash -c 'cd cangjie && cjpm build' || failed=1 ;;
+    4) run_gate 4 "$GATE4_DESC" bash -c 'cd cangjie && cjpm test' || failed=1 ;;
+    5) run_gate 5 "$GATE5_DESC" bash -c 'npm run test:node && npm run gates' || failed=1 ;;
+    all)
+      run_gate 1 "$GATE1_DESC" bash scripts/verify-local.sh || failed=1
+      run_gate 2 "$GATE2_DESC" bash cjh test || failed=1
+      run_gate 3 "$GATE3_DESC" bash -c 'cd cangjie && cjpm build' || failed=1
+      run_gate 4 "$GATE4_DESC" bash -c 'cd cangjie && cjpm test' || failed=1
+      run_gate 5 "$GATE5_DESC" bash -c 'npm run test:node && npm run gates' || failed=1
+      ;;
+    *) echo "알 수 없는 관문: $sel (1-5 또는 all)"; exit 2 ;;
+  esac
+  echo ""
+  if [[ "$failed" -eq 0 ]]; then
+    echo "5관문 결과: ALL PASS — 원장 기록 완료 ($LEDGER)"
+  else
+    echo "5관문 결과: FAIL 있음 — 원장 기록 완료 ($LEDGER)"
+    exit 1
+  fi
+}
+
+cmd_ledger() {
+  echo "5관문 원장 — $LEDGER"
+  if [[ ! -s "$LEDGER" ]]; then echo "(기록 없음 — ./fde gate all 실행)"; return 0; fi
+  echo ""
+  printf "%-8s %-6s %-9s %s\n" "관문" "결과" "소요(ms)" "시각"
+  tail -n 30 "$LEDGER" | while IFS= read -r line; do
+    printf "%-8s %-6s %-9s %s\n" \
+      "$(echo "$line" | sed -n 's/.*"gate":"\([^"]*\)".*/\1/p')" \
+      "$(echo "$line" | sed -n 's/.*"ok":\(true\|false\).*/\1/p' | sed 's/true/PASS/;s/false/FAIL/')" \
+      "$(echo "$line" | sed -n 's/.*"ms":\([0-9]*\).*/\1/p')" \
+      "$(echo "$line" | sed -n 's/.*"ts":"\([^"]*\)".*/\1/p')"
+  done
+  echo ""
+  echo "관문별 최근 30기록 통계:"
+  tail -30 "$LEDGER" | sed -n 's/.*"gate":"\([^"]*\)".*/\1/p' | sort | uniq -c
+}
+
+cmd_status() {
+  echo "== cangjie-rust FDE 상태"
+  echo "루트: $ROOT"
+  echo "원장: $LEDGER"
+  echo ""
+  echo "-- 도구체인 --"
+  for t in node python cjc cjpm cjfmt cargo pytest; do
+    if command -v "$t" >/dev/null 2>&1; then
+      echo "  $t: $(command -v "$t")"
+    else
+      echo "  $t: (없음 — 해당 관문/스케치는 생략·경고됨)"
+    fi
+  done
+  echo ""
+  echo "-- 최근 관문 기록 (마지막 5행) --"
+  tail -n 5 "$LEDGER" 2>/dev/null || echo "  (기록 없음)"
+}
+
+cmd_sdd() {
+  echo "SDD 문서 인덱스: $ROOT/docs/sdd/README.md"
+  ls "$ROOT/docs/sdd/" 2>/dev/null || echo "(docs/sdd/ 없음)"
+}
+
+case "${1:-}" in
+  gate)   shift; cmd_gate "$@" ;;
+  ledger) cmd_ledger ;;
+  status) cmd_status ;;
+  sdd)    cmd_sdd ;;
+  ""|-h|--help)
+    sed -n '2,15p' "$0"
+    ;;
+  *) echo "알 수 없는 명령: $1"; exit 2 ;;
+esac

@@ -1,0 +1,6 @@
+{"ts":"2026-12-18 14:47:26","gate":"관문2","ok":true,"ms":897,"note":"창한 골든 — 한글 표면 번역 엔진 자체·골든 테스트 (./cjh test)"}
+{"ts":"2026-12-18 14:48:08","gate":"관문1","ok":true,"ms":2092,"note":"정적 검증 — 셸 문법·JSON/TOML·파이썬 컴파일·창한 자체 시험 (scripts/verify-local.sh)"}
+{"ts":"2026-12-18 14:48:09","gate":"관문2","ok":true,"ms":819,"note":"창한 골든 — 한글 표면 번역 엔진 자체·골든 테스트 (./cjh test)"}
+{"ts":"2026-12-18 14:48:11","gate":"관문3","ok":true,"ms":1893,"note":"창제 빌드 — hwsearchcj 네이티브 코어 빌드 (cangjie/ cjpm build)"}
+{"ts":"2026-12-18 14:48:16","gate":"관문4","ok":true,"ms":5216,"note":"창제 시험 — hwsearchcj 단위 테스트 (cangjie/ cjpm test)"}
+{"ts":"2026-12-18 14:48:32","gate":"관문5","ok":true,"ms":15498,"note":"도구·게이트 회귀 — Node 도구·확장 테스트 + cjcheck(FMT+BUILD+TEST) (npm test:node + gates)"}

@@ -50,6 +50,9 @@
 ## 🚀 빠른 시작
 
 ```bash
+# 0. FDE 단일 진입점 — 5관문 전체 실행 + 원장(.fde/ledger.jsonl) 기록
+bash fde gate all
+
 # 1. 창한(한글 표면) 번역 검증
 ./cjh test
 ./cjh translate changhan/examples/01_안녕.cjh
@@ -67,6 +70,20 @@ cd tools/deepseek-filebox && python3 -m pytest tests/ && cd ..
 # 5. 설치·네트워크 없이 로컬 정적 검증 (셸/JSON/TOML/Python, 창한 자체 테스트)
 ./scripts/verify-local.sh
 ```
+
+## 🥋 FDE 운영 — `./fde` · 5관문 원장
+
+모든 변경은 **5관문**(정적 검증 → 창한 골든 → 창제 빌드 → 창제 시험 → 도구·게이트 회귀)을 통과하며,
+결과는 **원장** `.fde/ledger.jsonl`에 자동 기록됩니다(실패도 기록 — 실패는 데이터).
+
+```bash
+bash fde gate all     # 5관문 전체 실행 + 원장 기록
+bash fde gate 3      # 관문 개별 실행
+bash fde ledger      # 원장 요약·통계
+bash fde status      # 도구체인 감지 + 최근 기록
+```
+
+설계 문서(CodeArts SDD): [`docs/sdd/`](./docs/sdd/) — 아키텍처·관문/원장 스키마·CodeArts 연동 절차.
 
 ## 🪟 Windows 지원 (확장 1.1.0+)
 
@@ -102,6 +119,9 @@ cangjie-rust main
 ├── changhan-bridge main (10커밋, 공개 아카이브) — changhan/ 서브트리로 이식
 └── cangjie-forge 로컬 v0.3~v0.7.0 (5커밋, Windows 도구 라인) — hwsearchcj/hwsearch
 ```
+
+2026-12-18: 병합 완료 후 **FDE 진입점 `./fde`·5관문 원장·CodeArts SDD 문서** 추가
+(원래 `work/changjie-arkts-rust/`에 있던 자산은 유실되어 본 저장소의 실제 게이트로 재구성 — 설계: [`docs/sdd/02-5관문-원장.md`](./docs/sdd/02-5관문-원장.md)).
 
 각 원본 저장소는 이력 보존용이며, 신규 이슈·PR·기능 추가는 이 저장소로 보내 주세요.
 

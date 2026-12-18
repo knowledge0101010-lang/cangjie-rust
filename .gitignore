@@ -18,3 +18,4 @@ __pycache__/
 
 target/
 *.cjo
+.fde/gate*.log
