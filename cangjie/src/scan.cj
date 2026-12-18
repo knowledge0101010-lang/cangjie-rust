@@ -108,7 +108,7 @@ func toolchainDirs(home: String): ArrayList<String> {
     return l
 }
 
-/* Tool binaries that mark an installed toolchain. */
+/* Tool binaries that mark a Cangjie toolchain. */
 func toolchainNames(): ArrayList<String> {
     let l = ArrayList<String>()
     l.add("cjc.exe")
@@ -119,7 +119,7 @@ func toolchainNames(): ArrayList<String> {
 
 /*
  * Detect installed Cangjie toolchain binaries. Reports one line per
- * "dir: tool" hit, or nothing when absent. Read-only.
+ * "cangjie: dir: tool" hit. Read-only.
  */
 public func scanToolchain(home: String): ArrayList<String> {
     let found = ArrayList<String>()
@@ -133,7 +133,63 @@ public func scanToolchain(home: String): ArrayList<String> {
         }
         for (fi in entries) {
             if (tools.contains(fi.name)) {
-                found.add(dir + ": " + fi.name)
+                found.add("cangjie: " + dir + ": " + fi.name)
+            }
+        }
+    }
+    return found
+}
+
+/*
+ * HarmonyOS command-line tool dirs: any ohos-sdk-VERSION dir in the home
+ * directory contributes its clt/bin folder. Enumerated from the home dir
+ * so SDK version numbers stay free.
+ */
+public func harmonyToolDirs(home: String): ArrayList<String> {
+    let dirs = ArrayList<String>()
+    let entries: Array<FileInfo>
+    try {
+        entries = Directory.readFrom(home)
+    } catch (_: Exception) {
+        return dirs
+    }
+    for (fi in entries) {
+        if (fi.isDirectory() && toLowerAscii(fi.name).startsWith("ohos-sdk-")) {
+            dirs.add(home + "/" + fi.name + "/clt/bin")
+        }
+    }
+    return dirs
+}
+
+/* Tool binaries that mark a HarmonyOS toolchain. */
+func harmonyNames(): ArrayList<String> {
+    let l = ArrayList<String>()
+    l.add("hdc")
+    l.add("hdc.exe")
+    l.add("ohpm")
+    l.add("ohpm.exe")
+    l.add("hvigorw")
+    l.add("hvigorw.exe")
+    return l
+}
+
+/*
+ * Detect installed HarmonyOS toolchain binaries (ohpm, hvigorw, hdc).
+ * Reports "harmony: dir: tool" lines. Read-only.
+ */
+public func scanHarmony(home: String): ArrayList<String> {
+    let found = ArrayList<String>()
+    let tools = harmonyNames()
+    for (dir in harmonyToolDirs(home)) {
+        let entries: Array<FileInfo>
+        try {
+            entries = Directory.readFrom(dir)
+        } catch (_: Exception) {
+            continue
+        }
+        for (fi in entries) {
+            if (tools.contains(fi.name)) {
+                found.add("harmony: " + dir + ": " + fi.name)
             }
         }
     }
@@ -159,11 +215,20 @@ public func scanLocal(): ArrayList<String> {
 
     out.add("# TOOLCHAIN SCAN")
     let tools = scanToolchain(homeStr)
+    for (t in tools) {
+        out.add("  " + t)
+    }
     if (tools.size == 0) {
         out.add("  (cangjie toolchain not found)")
     }
-    for (t in tools) {
+
+    out.add("# HARMONY TOOLCHAIN SCAN")
+    let harmony = scanHarmony(homeStr)
+    for (t in harmony) {
         out.add("  " + t)
+    }
+    if (harmony.size == 0) {
+        out.add("  (harmony toolchain not found)")
     }
 
     return out

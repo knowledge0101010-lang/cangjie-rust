@@ -32,7 +32,7 @@ func kbWriteFixture(dir: String, name: String, content: String): Unit {
 
 func kbAssertSameQuery(db: String, dir: String, pattern: String): Unit {
     let viaKb = kbQuery(db, pattern, 0)
-    let direct = searchCode(dir, pattern, 0)
+    let direct = searchCode(dir, pattern, 0, Option<String>.None, ArrayList<String>())
     @Assert(viaKb.size, direct.size)
     var i = 0
     while (i < viaKb.size) {

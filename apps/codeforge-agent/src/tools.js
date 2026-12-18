@@ -100,6 +100,20 @@ const TOOL_SCHEMAS = [
         required: ['command']
       }
     }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'cangjie_gate',
+      description: '창제(Cangjie) 프로젝트에 대해 게이트를 실행합니다: cjfmt 포맷(해당 시) → cj-harness BUILD → TEST. 창제 워크스페이스에서만 유효하며, 그 외에는 안내 메시지를 반환합니다.',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: '작업 폴더 내 창제 프로젝트 상대경로 (기본값: 루트 ".")' }
+        },
+        required: []
+      }
+    }
   }
 ];
 
@@ -140,6 +154,9 @@ async function executeTool(workspace, name, args) {
     }
     case 'run_command': {
       return await runCommand(workspace, args.command, args.cwd || '.');
+    }
+    case 'cangjie_gate': {
+      return await cangjieGate(workspace, args.path || '.');
     }
     default:
       throw new Error('알 수 없는 도구: ' + name);
@@ -188,3 +205,66 @@ function runCommand(workspace, command, cwd) {
 }
 
 module.exports = { TOOL_SCHEMAS, executeTool, isReadOnly };
+
+/* ------------------------------------------------------------------ */
+/* Cangjie gate: cjfmt -> cj-harness BUILD -> TEST                      */
+/* ------------------------------------------------------------------ */
+
+const CJ_HARNESS = 'C:\\Users\\knowl\\projects\\cj-harness\\target\\release\\bin\\main.exe';
+
+function runTo(cmd, args, opts = {}) {
+  return new Promise((resolve) => {
+    execFile(cmd, args, {
+      timeout: opts.timeout ?? 300000,
+      maxBuffer: 4 * 1024 * 1024,
+      windowsHide: true,
+      cwd: opts.cwd
+    }, (err, stdout, stderr) => {
+      resolve({
+        ok: !err,
+        out: ((stdout || '') + (stderr ? '\n' + stderr : '')).trim()
+      });
+    });
+  });
+}
+
+async function cangjieGate(workspace, relPath) {
+  const pathMod = require('node:path');
+  const fsMod = require('node:fs');
+  const dir = workspace.resolve(relPath);
+
+  if (!fsMod.existsSync(pathMod.join(dir, 'cjpm.toml'))) {
+    return `${relPath === '.' ? '이 폴더' : relPath}에 cjpm.toml이 없어 창제 프로젝트가 아닙니다. 창제 게이트는 cjpm 프로젝트에서만 동작합니다.`;
+  }
+
+  const report = [];
+
+  /* Format gate: cjfmt -f on every src/*.cj. */
+  const srcDir = pathMod.join(dir, 'src');
+  let fmtOk = true;
+  if (fsMod.existsSync(srcDir)) {
+    const files = fsMod.readdirSync(srcDir).filter((f) => f.endsWith('.cj'));
+    for (const f of files) {
+      const r = await runTo('cjfmt', ['-f', pathMod.join(srcDir, f)], { timeout: 60000 });
+      if (!r.ok) {
+        fmtOk = false;
+        report.push(`FMT FAIL: ${f}: ${r.out.slice(0, 200)}`);
+      }
+    }
+    report.push(`FMT: ${fmtOk ? 'PASS' : 'FAIL'} (${files.length}개 파일)`);
+  } else {
+    report.push('FMT: (src 폴더 없음 — 건너뜀)');
+  }
+
+  /* Build + test gates via the cj-harness DSL. */
+  const fwd = dir.replace(/\\/g, '/');
+  const build = await runTo(CJ_HARNESS, ['agent', `BUILD ${fwd}`]);
+  report.push(`BUILD: ${build.ok && /^OK/.test(build.out) ? 'PASS' : 'FAIL'}`);
+  report.push(build.out);
+
+  const test = await runTo(CJ_HARNESS, ['agent', `TEST ${fwd}`]);
+  report.push(`TEST: ${test.ok && /^OK/.test(test.out) ? 'PASS' : 'FAIL'}`);
+  report.push(test.out);
+
+  return report.join('\n');
+}

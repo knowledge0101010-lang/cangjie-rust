@@ -60,8 +60,7 @@ public func tlsCheck(url: String): ArrayList<String> {
     let report = ArrayList<String>()
     let hostOpt = tlsExtractHost(url)
     match (hostOpt) {
-        case None =>
-            report.add("ERROR: tlscheck needs an https:// URL, got '${url}'")
+        case None => report.add("ERROR: tlscheck needs an https:// URL, got '${url}'")
         case Some(host) =>
             /* HTTPS without a TLS config is rejected by the client, and the
              * only available verify mode is the strict default. */

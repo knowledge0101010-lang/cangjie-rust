@@ -30,6 +30,8 @@ main(args: Array<String>) {
         let pattern = args[1]
         var root = "."
         var maxHits: Int64 = 0
+        var onlyExt = Option<String>.None
+        let extraSkips = ArrayList<String>()
         var i = 2
         while (i < args.size) {
             if (args[i] == "--max") {
@@ -43,11 +45,25 @@ main(args: Array<String>) {
                     }
                 }
             } else {
-                root = args[i]
+                if (args[i] == "--only") {
+                    i += 1
+                    if (i < args.size) {
+                        onlyExt = Some(args[i])
+                    }
+                } else {
+                    if (args[i] == "--skip") {
+                        i += 1
+                        if (i < args.size) {
+                            extraSkips.add(args[i])
+                        }
+                    } else {
+                        root = args[i]
+                    }
+                }
             }
             i += 1
         }
-        let hits = searchCode(root, pattern, maxHits)
+        let hits = searchCode(root, pattern, maxHits, onlyExt, extraSkips)
         if (hits.size == 0) {
             println("NO MATCHES: ${pattern}")
             return
@@ -162,7 +178,7 @@ main(args: Array<String>) {
 }
 
 func printUsage(): Unit {
-    println("hwsearchcj 0.3.0 (Cangjie core)")
+    println("hwsearchcj 0.4.0 (Cangjie core)")
     println("")
     println("Usage:")
     println("  hwsearchcj search <pattern> [root] [--max N]   substring or /regex/ search")

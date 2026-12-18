@@ -29,7 +29,7 @@ let KB_MAGIC: String = "CJKBI1"
 func kbNextLine(s: String, start: Int64): (String, Int64) {
     var j = start
     while (j < s.size) {
-        if (s[j] == 10) { /* LF */ 
+        if (s[j] == 10) { /* LF */
             return (s[start..j], j + 1)
         }
         j += 1
@@ -41,9 +41,8 @@ func kbNextLine(s: String, start: Int64): (String, Int64) {
  * Recursive bounded walk that appends one entry per readable text file.
  * Returns the number of files seen (same budget as the search walk).
  */
-func kbWalkAndCollect(dir: String, rel: String, sb: StringBuilder,
-        skipDirs: ArrayList<String>, skipFiles: ArrayList<String>,
-        filesSeen: Int64): Int64 {
+func kbWalkAndCollect(dir: String, rel: String, sb: StringBuilder, skipDirs: ArrayList<String>,
+    skipFiles: ArrayList<String>, filesSeen: Int64): Int64 {
     var seen = filesSeen
     if (seen >= MAX_FILES) {
         return seen
@@ -194,8 +193,8 @@ public func kbQuery(dbFile: String, pattern: String, maxHits: Int64): ArrayList<
 }
 
 /* Search one consolidated content block line by line; push "rel:line: text". */
-func kbSearchBlock(rel: String, content: String, pattern: String,
-        re: Option<Regex>, hits: ArrayList<String>, maxHits: Int64): Unit {
+func kbSearchBlock(rel: String, content: String, pattern: String, re: Option<Regex>, hits: ArrayList<String>,
+    maxHits: Int64): Unit {
     if (hits.size >= maxHits) {
         return
     }

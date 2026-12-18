@@ -95,6 +95,12 @@ async function main() {
     console.log('PASS run_command');
   }
 
+  // cangjie_gate on a non-Cangjie workspace: graceful guidance, no crash
+  const gate = await executeTool(ws, 'cangjie_gate', {});
+  assert.ok(gate.includes('cjpm.toml'), 'cangjie_gate guidance: ' + gate.slice(0, 80));
+  assert.ok(!gate.includes('BUILD:'), 'cangjie_gate must not run gates on non-cangjie dir');
+  console.log('PASS cangjie_gate (non-cangjie workspace guidance)');
+
   fs.rmSync(root, { recursive: true, force: true });
   console.log('\nALL TESTS PASSED');
 }

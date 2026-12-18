@@ -120,9 +120,10 @@ func clipLine(s: String): String {
 /*
  * Recursive bounded walk. Appends hits for every matching line.
  * rel is the workspace-relative path with '/' separators ("" for root).
+ * onlyExt (Some(ext)) restricts files to *.ext.
  */
 func walkAndSearch(dir: String, rel: String, pattern: String, re: Option<Regex>, hits: ArrayList<String>,
-    filesSeen: Int64, skipDirs: ArrayList<String>, skipFiles: ArrayList<String>, maxHits: Int64): Int64 {
+    filesSeen: Int64, skipDirs: ArrayList<String>, skipFiles: ArrayList<String>, maxHits: Int64, onlyExt: Option<String>): Int64 {
     var seen = filesSeen
     if (hits.size >= maxHits || seen >= MAX_FILES) {
         return seen
@@ -146,9 +147,17 @@ func walkAndSearch(dir: String, rel: String, pattern: String, re: Option<Regex>,
             if (rel != "") {
                 childRel = rel + "/" + fi.name
             }
-            seen = walkAndSearch(childPath, childRel, pattern, re, hits, seen, skipDirs, skipFiles, maxHits)
+            seen = walkAndSearch(childPath, childRel, pattern, re, hits, seen, skipDirs, skipFiles, maxHits, onlyExt)
         } else {
             if (skipFiles.contains(fi.name)) {
+                continue
+            }
+            var extOk = true
+            match (onlyExt) {
+                case Some(ext) => extOk = fi.name.endsWith("." + ext)
+                case None => extOk = true
+            }
+            if (!extOk) {
                 continue
             }
             seen += 1
@@ -197,15 +206,20 @@ func searchOneFile(path: String, rel: String, pattern: String, re: Option<Regex>
 
 /*
  * Entry point used by main: search root for pattern with a hit cap.
- * /body/ patterns run in regex mode.
+ * /body/ patterns run in regex mode. onlyExt (Some(ext)) restricts files
+ * to *.ext; extraSkips adds directory names to the ignore list.
  */
-public func searchCode(root: String, pattern: String, maxHits: Int64): ArrayList<String> {
+public func searchCode(root: String, pattern: String, maxHits: Int64, onlyExt: Option<String>,
+    extraSkips: ArrayList<String>): ArrayList<String> {
     var cap = maxHits
     if (cap <= 0) {
         cap = DEFAULT_MAX_HITS
     }
     let hits = ArrayList<String>()
     let skipDirs = ignoredDirs()
+    for (s in extraSkips) {
+        skipDirs.add(s)
+    }
     let skipFiles = ignoredFiles()
     var reOpt = Option<Regex>.None
     if (isRegexPattern(pattern)) {
@@ -214,6 +228,6 @@ public func searchCode(root: String, pattern: String, maxHits: Int64): ArrayList
         let re = Regex(regexBody(pattern), flags.toArray())
         reOpt = Some(re)
     }
-    walkAndSearch(root, "", pattern, reOpt, hits, 0, skipDirs, skipFiles, cap)
+    walkAndSearch(root, "", pattern, reOpt, hits, 0, skipDirs, skipFiles, cap, onlyExt)
     return hits
 }
