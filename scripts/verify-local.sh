@@ -5,11 +5,15 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+# python3가 Windows 스토어 스텁인 환경 회피 — 실제 구동되는 인터프리터 선택
+PY=python3
+command -v python3 >/dev/null 2>&1 && python3 -c 'import sys' >/dev/null 2>&1 || PY=python
+
 echo "== shell syntax =="
 while IFS= read -r -d '' f; do bash -n "$f"; done < <(find . -path ./extension/node_modules -prune -o -type f \( -name '*.sh' -o -name 'cjh' \) -print0)
 
 echo "== JSON / TOML parse =="
-python3 - <<'PY'
+"$PY" - <<'PY'
 import json, pathlib, tomllib
 root = pathlib.Path(".")
 for p in sorted(root.rglob("*.json")):
@@ -27,7 +31,7 @@ print("json/toml ok")
 PY
 
 echo "== python compile =="
-python3 -m compileall -q changhan/engine tools/deepseek-filebox/tools tools/deepseek-filebox/tests
+"$PY" -m compileall -q changhan/engine tools/deepseek-filebox/tools tools/deepseek-filebox/tests
 
 echo "== changhan self/golden tests =="
 ./cjh test
