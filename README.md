@@ -2,7 +2,7 @@
 
 > ## 🔀 통합 정본 안내 — `cangjie-rust`
 >
-> 이 저장소의 자산은 2026-12-16에 단일 정본 **`cangjie-rust`**(Cangjie-Rust; 로컬 `work/changjie-arkts-rust/`, 원격 예정 `knowledge0101010-lang/cangjie-rust`)로 **전면 병합**되었습니다(구 통합 경로: 2026-11-12 `cangjie-forge` PR #4).
+> 이 저장소의 자산은 단일 정본 **[`cangjie-rust`](https://github.com/knowledge0101010-lang/cangjie-rust)**(Cangjie-Rust; 비공개)로 **전면 병합**되었습니다 — 2026-12-16 자산 통합에 이어 2026-12-18 git 이력 10커밋 전체가 `changhan/` 서브트리로 이식되었습니다(구 통합 경로: 2026-11-12 `cangjie-forge` PR #4).
 >
 > | 항목 | 내용 |
 > |------|------|
