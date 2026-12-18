@@ -17,7 +17,7 @@
 > **Notice:** **창한 (Changhan)** targets the **Cangjie programming language (창제)**.  
 > It is not the upstream owner/originator of Cangjie (창제); the SDK is not redistributed here. See [`NOTICE.md`](./NOTICE.md).
 
-**창한 (Changhan)**은 **Cangjie programming language (창제)** 위에 올린 **완전 한글 표면**입니다.  
+**창한 (Changhan)** 은 **Cangjie programming language (창제)** 위에 올린 **완전 한글 표면**입니다.  
 한(Han) 언어의 한글 UX를 참고하되, 독립 컴파일러가 아니라 **번역 엔진**으로 공식 `.cj` 소스를 만듭니다.
 
 ```text
@@ -70,4 +70,4 @@ SDK 환경 스크립트를 쓰려면 `CHANGHAN_ENVSETUP=/path/to/envsetup.sh`로
 
 ## 관련
 
-국산 언어 랩 **이도 / 금척**(`geumcheok`)과는 별개입니다. **창한 (Changhan)**은 **Cangjie programming language (창제)** 한글 번역 엔진에 집중합니다.
+국산 언어 랩 **이도 / 금척**(`geumcheok`)과는 별개입니다. **창한 (Changhan)** 은 **Cangjie programming language (창제)** 한글 번역 엔진에 집중합니다.
