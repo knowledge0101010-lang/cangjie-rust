@@ -1,0 +1,17 @@
+{
+  "name": "huawei-search",
+  "version": "0.1.0",
+  "description": "hwsearch — Huawei ecosystem search CLI: local Cangjie knowledge, own codebase, Huawei web content, local environment scan",
+  "license": "MIT",
+  "bin": {
+    "hwsearch": "bin/hwsearch.js"
+  },
+  "scripts": {
+    "start": "node bin/hwsearch.js",
+    "test": "node test/smoke.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {}
+}

@@ -1,0 +1,11 @@
+{
+  "name": "cangjie-support",
+  "version": "0.1.0",
+  "description": "Cangjie project awareness for hwsearch: detects cjpm projects and highlights .cj sources",
+  "capabilities": {
+    "projectMarkers": ["cjpm.toml"],
+    "codeGlobs": ["*.cj"],
+    "nativeBinaryHint": "target/release/bin/main.exe",
+    "gateCommand": "--cjcheck <dir>"
+  }
+}

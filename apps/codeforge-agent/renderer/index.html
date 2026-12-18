@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:;" />
+  <title>CodeForge Agent</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- ================= Top bar ================= -->
+  <header id="topbar">
+    <div class="brand">
+      <span class="brand-mark">Ⓐ</span>
+      <span class="brand-name">CodeForge Agent</span>
+      <span class="ver" id="app-version"></span>
+    </div>
+    <div class="topbar-actions">
+      <button id="btn-open" class="tb-btn" title="작업 폴더 열기">📂 폴더 열기</button>
+      <span id="workspace-label" class="workspace-label">작업 폴더 없음</span>
+      <button id="btn-settings" class="tb-btn icon" title="설정">⚙</button>
+    </div>
+  </header>
+
+  <div id="main">
+    <!-- ================= Sidebar: file tree ================= -->
+    <aside id="sidebar">
+      <div class="sidebar-head">
+        <span>탐색기</span>
+        <button id="btn-refresh" class="mini-btn" title="새로고침">⟳</button>
+      </div>
+      <div id="file-tree" class="file-tree">
+        <div class="empty-hint">폴더를 열면<br/>파일 트리가 표시됩니다</div>
+      </div>
+    </aside>
+
+    <!-- ================= Chat pane ================= -->
+    <section id="chat">
+      <div id="chat-scroll" class="chat-scroll">
+        <div id="chat-empty" class="chat-empty">
+          <div class="hero">Ⓐ</div>
+          <h1>CodeForge Agent</h1>
+          <p>작업 폴더를 열고, 원하는 작업을 자연어로 요청하세요.<br/>
+             에이전트가 파일을 읽고, 수정하고, 명령을 실행합니다.</p>
+          <ul class="hints">
+            <li>「이 프로젝트 구조 분석해줘」</li>
+            <li>「README.md 초안 작성해줘」</li>
+            <li>「버그 찾아서 고쳐줘: 로그인이 안 됨」</li>
+          </ul>
+        </div>
+        <div id="chat-log"></div>
+      </div>
+
+      <div id="composer">
+        <div class="composer-row">
+          <textarea id="input" rows="1"
+            placeholder="에이전트에게 요청하기…  (Enter 전송 / Shift+Enter 줄바꿈)"></textarea>
+          <button id="btn-send" class="send-btn" title="전송">➤</button>
+          <button id="btn-stop" class="stop-btn hidden" title="중단">■</button>
+        </div>
+        <div class="composer-status">
+          <span id="status-text"></span>
+          <button id="btn-new-chat" class="link-btn">새 대화</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= Preview pane ================= -->
+    <section id="preview" class="hidden">
+      <div class="preview-head">
+        <span id="preview-title" class="preview-title"></span>
+        <button id="btn-close-preview" class="mini-btn" title="닫기">✕</button>
+      </div>
+      <pre id="preview-body" class="preview-body"></pre>
+    </section>
+  </div>
+
+  <!-- ================= Settings modal ================= -->
+  <div id="settings-modal" class="modal hidden">
+    <div class="modal-card">
+      <h2>설정</h2>
+      <label class="field">
+        <span>API Base URL</span>
+        <input id="set-baseurl" type="text" placeholder="https://api.mistral.ai/v1" />
+      </label>
+      <label class="field">
+        <span>API 키</span>
+        <input id="set-apikey" type="password" placeholder="sk-..." />
+        <small class="field-note">이 머신에만 저장됩니다.</small>
+      </label>
+      <label class="field">
+        <span>모델</span>
+        <input id="set-model" type="text" placeholder="mistral-large-latest" />
+      </label>
+      <div class="field-row">
+        <label class="field half">
+          <span>Temperature</span>
+          <input id="set-temp" type="number" step="0.1" min="0" max="2" />
+        </label>
+        <label class="field half">
+          <span>Max tokens</span>
+          <input id="set-maxtok" type="number" step="256" min="256" max="32768" />
+        </label>
+      </div>
+      <label class="check">
+        <input id="set-autoro" type="checkbox" />
+        <span>읽기 전용 도구(파일 읽기/검색/목록)는 자동 승인</span>
+      </label>
+      <div class="modal-actions">
+        <button id="btn-settings-cancel" class="tb-btn">취소</button>
+        <button id="btn-settings-save" class="tb-btn primary">저장</button>
+      </div>
+      <p class="compat-note">OpenAI 호환 API(Mistral, OpenAI, Ollama, vLLM 등)를 지원합니다.</p>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

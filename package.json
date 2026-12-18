@@ -1,0 +1,14 @@
+{
+  "name": "cangjie-forge",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Unified original workspace: Cangjie core search engine, hwsearch CLI with Cangjie extension gates, and the CodeForge Agent Electron app. No proprietary code.",
+  "scripts": {
+    "hwsearch": "node tools/hwsearch/bin/hwsearch.js",
+    "test:node": "node tools/hwsearch/test/smoke.test.js",
+    "test:cangjie": "cd cangjie && cjpm test",
+    "build:cangjie": "cd cangjie && cjpm build",
+    "gates": "node tools/hwsearch/bin/hwsearch.js --cjcheck ./cangjie",
+    "test": "npm run test:node && npm run gates"
+  }
+}
