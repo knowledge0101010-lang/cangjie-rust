@@ -1,4 +1,4 @@
-# cangjie-rust-archive
+# cangjie-rust
 
 Archived. Active development: [cangjie-rust](https://github.com/knowledge0101010-lang/cangjie-rust).
 Not an official Cangjie product; the SDK is not redistributed here — see [NOTICE.md](NOTICE.md).
