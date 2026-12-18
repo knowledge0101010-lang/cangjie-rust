@@ -1,24 +1,24 @@
 #!/usr/bin/env bash
-# 창한 전체 검증
+# full verification
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-# python3가 Windows 스토어 스텁인 환경 회피 — 실제 구동되는 인터프리터 선택
+# avoid the Windows Store python3 stub: pick an interpreter that actually runs
 PY=python3
 command -v python3 >/dev/null 2>&1 && python3 -c 'import sys' >/dev/null 2>&1 || PY=python
 
-echo "== 엔진 테스트 =="
+echo "== engine tests =="
 "$PY" -m engine test
 
-echo "== 파이썬 스케치 =="
+echo "== python sketch =="
 "$PY" sketches/python/sketch.py
 
-echo "== 러스트 스케치 =="
+echo "== rust sketch =="
 if command -v cargo >/dev/null 2>&1; then
   (cd sketches/rust && cargo test -q)
 else
-  echo "경고: PATH에 cargo 없음 — 러스트 스케치 생략"
+  echo "warn: no cargo on PATH, rust sketch skipped"
 fi
 
 if [[ -f ../../system/untitled-bridge/envsetup-mac105.sh ]]; then
@@ -30,15 +30,15 @@ if [[ -n "${CANGJIE_HOME:-}" ]]; then
 fi
 
 if command -v cjpm >/dev/null 2>&1; then
-  echo "== 창제 스케치 =="
+  echo "== cangjie sketch =="
   (cd sketches/cangjie && rm -rf target && cjpm build && cjpm run)
-  echo "== 예제 =="
+  echo "== examples =="
   for f in examples/*.cjh; do
     echo "-- $f"
     "$PY" -m engine run "$f"
   done
 else
-  echo "경고: PATH에 cjpm 없음 — 창제·예제 실행 생략"
+  echo "warn: no cjpm on PATH, cangjie/examples skipped"
 fi
 
 echo "FULL_OK"

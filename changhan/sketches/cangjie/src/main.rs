@@ -126,7 +126,6 @@ struct CangjieMutex { state: std::sync::Mutex<(Option<std::thread::ThreadId>, us
 impl CangjieMutex {
     const fn new() -> Self { Self { state: std::sync::Mutex::new((None, 0)), cond: std::sync::Condvar::new() } }
     fn lock(&self) {
-        // 창제 Mutex는 재진입 가능(계약 05): 소유 스레드+깊이로 추적한다.
         let me = std::thread::current().id();
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         loop {
@@ -158,12 +157,7 @@ trait CangjieComparable<T> { fn compare(&self, other: &T) -> std::cmp::Ordering;
 impl<T: Ord> CangjieComparable<T> for T {
     fn compare(&self, other: &T) -> std::cmp::Ordering { self.cmp(other) }
 }
-// effect 런타임 (stdx.effect immediate handler 모방, 계약 9케이스 패턴):
-// 핸들러는 스레드 로컬 스택, resume은 return형 Outcome, discard는
-// Early 페이로드 패닉으로 try 경계까지 unwind, reperform은 현재 핸들러를
-// 빼고 호출해 바깥 핸들러로 간다.
 fn __cj_exception_from_payload(payload: Box<dyn std::any::Any + std::marker::Send>) -> CangjieException {
-    // throw는 메시지 문자열로, resume throwing은 예외 객체 박스로 패닉한다.
     if let Some(m) = payload.downcast_ref::<String>() {
         return CangjieException::new(m.clone());
     }
@@ -290,7 +284,6 @@ impl CangjieDateTime {
             .filter(|t| fmt.contains(t))
             .collect();
         let mut dt = Self::default();
-        // 포맷 토큰 등장 순서대로 숫자 배정
         let mut order: Vec<(usize, &str)> = tokens.iter().map(|t| (fmt.find(t).unwrap_or(0), *t)).collect();
         order.sort();
         for (idx, (_, t)) in order.iter().enumerate() {
@@ -317,7 +310,6 @@ impl CangjieDateTime {
             .replace("ss", &format!("{:02}", self.second))
     }
     fn to_string(&self) -> String {
-        // 공식 DateTime.toString: RFC3339 date-time, 나노초가 있으면 소수초 출력
         let base = self.format("yyyy-MM-ddTHH:mm:ss");
         if self.nanos != 0 {
             let frac = format!("{:09}", self.nanos);

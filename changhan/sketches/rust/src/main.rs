@@ -1,4 +1,4 @@
-//! Changhan Rust host sketch — same keyword map, no full Han compiler.
+//! Rust host sketch: same keyword map, no full compiler.
 
 fn translate_keyword(kr: &str) -> Option<&'static str> {
     match kr {
