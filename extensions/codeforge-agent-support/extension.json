@@ -1,0 +1,9 @@
+{
+  "name": "codeforge-agent-support",
+  "version": "0.1.0",
+  "description": "CodeForge Agent Electron workspace awareness for hwsearch: detects the app shell layout and highlights JS sources",
+  "capabilities": {
+    "projectMarkers": ["renderer/index.html", "preload.js"],
+    "codeGlobs": ["*.js"]
+  }
+}

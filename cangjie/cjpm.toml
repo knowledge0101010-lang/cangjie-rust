@@ -1,0 +1,18 @@
+[package]
+  cjc-version = "1.2.1"
+  name = "hwsearchcj"
+  organization = ""
+  description = "nothing here"
+  version = "1.0.0"
+  target-dir = ""
+  script-dir = ""
+  output-type = "executable"
+  compile-option = ""
+  override-compile-option = ""
+  link-option = "-lcrypt32"
+  package-configuration = {}
+
+[dependencies]
+
+[target.x86_64-w64-mingw32.bin-dependencies]
+    path-option = ["C:\\Users\\knowl\\.cangjie\\stdx\\cangjie-stdx-windows-x64-1.2.0-beta.02.1\\static\\stdx"]

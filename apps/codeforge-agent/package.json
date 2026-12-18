@@ -1,0 +1,18 @@
+{
+  "name": "codeforge-agent",
+  "productName": "CodeForge Agent",
+  "version": "0.1.0",
+  "description": "AI coding agent desktop app - chat with an agent that can read, write and search your workspace",
+  "main": "main.js",
+  "author": "CodeForge",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "start:dev": "electron . --dev",
+    "test": "node test/core.test.js && node test/agent.e2e.js"
+  },
+  "devDependencies": {
+    "electron": "^33.0.0"
+  },
+  "dependencies": {}
+}
