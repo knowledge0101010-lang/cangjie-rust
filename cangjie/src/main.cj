@@ -178,7 +178,7 @@ main(args: Array<String>) {
 }
 
 func printUsage(): Unit {
-    println("hwsearchcj 0.4.0 (Cangjie core)")
+    println("hwsearchcj 0.5.0 (Cangjie core)")
     println("")
     println("Usage:")
     println("  hwsearchcj search <pattern> [root] [--max N]   substring or /regex/ search")

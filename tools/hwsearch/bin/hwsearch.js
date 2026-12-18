@@ -44,6 +44,7 @@ function parseArgs(argv) {
       case '--web': case '-w': opts.web = true; break;
       case '--local': case '-l': opts.local = true; break;
       case '--cj': opts.cj = true; break;
+      case '--use-ext-globs': opts.useExtGlobs = true; break;
       case '--cjcheck': opts.cjcheck = argv[++i] || '.'; break;
       case '--all': case '-a': opts.all = true; break;
       case '--json': opts.json = true; break;
@@ -99,7 +100,7 @@ async function runSources(query, opts) {
   }
   if (opts.code || opts.all) {
     parallel.push(Promise.resolve()
-      .then(() => results.push(codebase.searchCode(query, { root: opts.root, maxHits: opts.max ?? 50 }))));
+      .then(() => results.push(codebase.searchCode(query, { root: opts.root, maxHits: opts.max ?? 50, useExtGlobs: !!opts.useExtGlobs }))));
   }
   if (opts.web || opts.all) {
     parallel.push(searchWeb(query, { site: opts.site, max: opts.max ?? 6 })

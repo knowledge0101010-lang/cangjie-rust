@@ -118,9 +118,27 @@ func clipLine(s: String): String {
 }
 
 /*
+ * Extension filter: a comma-separated spec like "cj,md,txt" keeps files
+ * matching any listed extension; an empty spec keeps everything.
+ * Public so tests can verify the exact semantics.
+ */
+public func matchesExt(fileName: String, extSpec: String): Bool {
+    if (extSpec == "") {
+        return true
+    }
+    let parts = extSpec.split(",", removeEmpty: true)
+    for (p in parts) {
+        if (fileName.endsWith("." + p)) {
+            return true
+        }
+    }
+    return false
+}
+
+/*
  * Recursive bounded walk. Appends hits for every matching line.
  * rel is the workspace-relative path with '/' separators ("" for root).
- * onlyExt (Some(ext)) restricts files to *.ext.
+ * onlyExt (Some(ext)) restricts files to *.ext (comma list allowed).
  */
 func walkAndSearch(dir: String, rel: String, pattern: String, re: Option<Regex>, hits: ArrayList<String>,
     filesSeen: Int64, skipDirs: ArrayList<String>, skipFiles: ArrayList<String>, maxHits: Int64, onlyExt: Option<String>): Int64 {
@@ -154,7 +172,7 @@ func walkAndSearch(dir: String, rel: String, pattern: String, re: Option<Regex>,
             }
             var extOk = true
             match (onlyExt) {
-                case Some(ext) => extOk = fi.name.endsWith("." + ext)
+                case Some(ext) => extOk = matchesExt(fi.name, ext)
                 case None => extOk = true
             }
             if (!extOk) {

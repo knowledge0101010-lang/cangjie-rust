@@ -155,14 +155,22 @@ function collectFiles(dir, out, depth, maxFiles) {
 
 /**
  * Search a codebase root for a pattern (text or /regex/).
+ * opts.exts (array of extensions, no dots) filters files when non-empty.
  * Returns [{path, line, text}]
  */
-function searchCodebase(root, pattern, { maxHits = 50, maxFiles = 2000 } = {}) {
+function searchCodebase(root, pattern, { maxHits = 50, maxFiles = 2000, exts = null } = {}) {
   const regex = makeRegex(pattern);
   const files = [];
   collectFiles(path.resolve(root), files, 0, maxFiles);
   const hits = [];
+  const extList = Array.isArray(exts) && exts.length > 0
+    ? exts.map((e) => (e.startsWith('.') ? e.slice(1) : e).toLowerCase())
+    : null;
   for (const file of files) {
+    if (extList) {
+      const lower = file.toLowerCase();
+      if (!extList.some((e) => lower.endsWith('.' + e))) continue;
+    }
     if (hits.length >= maxHits) break;
     let text;
     try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }

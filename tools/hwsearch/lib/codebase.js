@@ -10,24 +10,47 @@ const fs = require('node:fs');
 const { searchCodebase, listFiles, truncate } = require('./util');
 const { loadExtensions, detectProject } = require('./extensions');
 
+/** Convert an extension's codeGlobs (["*.cj"]) into an ext list ["cj"]. */
+function globsToExts(globs) {
+  const out = [];
+  for (const g of globs || []) {
+    const m = /^\*\.([A-Za-z0-9]+)$/.exec(String(g || '').trim());
+    if (m) out.push(m[1]);
+  }
+  return out;
+}
+
 /**
  * @param {string} query text or /regex/
- * @param {object} opts { root, maxHits, listMode }
+ * @param {object} opts { root, maxHits, listMode, useExtGlobs }
+ *   useExtGlobs: when the detected extension declares codeGlobs, restrict
+ *   the search to those file types.
  */
 function searchCode(query, opts = {}) {
   const root = opts.root ? path.resolve(opts.root) : process.cwd();
-  const hits = searchCodebase(root, query, { maxHits: opts.maxHits ?? 50 });
 
   const lines = [];
   const detected = detectProject(root, loadExtensions());
-  if (detected) {
-    lines.push(`[ext:${detected.extension}] ${detected.marker} 프로젝트 감지됨`);
+
+  let exts = null;
+  if (detected && opts.useExtGlobs) {
+    const ext = loadExtensions().find((x) => x.name === detected.extension);
+    exts = globsToExts(ext && ext.capabilities && ext.capabilities.codeGlobs);
   }
 
+  if (detected) {
+    if (exts && exts.length > 0) {
+      lines.push(`[ext:${detected.extension}] ${detected.marker} 프로젝트 감지됨 · 글로브 필터 적용: *.${exts.join(', *.')}`);
+    } else {
+      lines.push(`[ext:${detected.extension}] ${detected.marker} 프로젝트 감지됨`);
+    }
+  }
+
+  const hits = searchCodebase(root, query, { maxHits: opts.maxHits ?? 50, exts });
   if (hits.length > 0) {
     lines.push(...hits.map((h) => `${h.path}:${h.line}: ${h.text}`));
   } else {
-    lines.push(`"${truncate(query, 60)}"에 대한 코드 검색 결과가 없습니다. (root: ${root})`);
+    lines.push(`"${truncate(query, 60)}"에 대한 코드 검색 결과가 없습니다. (root: ${root}${exts ? ', 필터: ' + exts.map((e) => '*.' + e).join(' ') : ''})`);
   }
 
   return {

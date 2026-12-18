@@ -106,6 +106,17 @@ public func searchCode_only_ext_filter() {
 }
 
 @Test
+public func matchesExt_comma_separated_list() {
+    @Assert(matchesExt("a.cj", "cj,md,txt"), true)
+    @Assert(matchesExt("b.md", "cj,md,txt"), true)
+    @Assert(matchesExt("c.txt", "cj,md,txt"), true)
+    @Assert(matchesExt("d.js", "cj,md,txt"), false)
+    @Assert(matchesExt("anything", ""), true)
+    @Assert(matchesExt("x.cj", "cj"), true)
+    @Assert(matchesExt("x.cjx", "cj"), false) /* suffix must be exact */
+}
+
+@Test
 public func searchCode_extra_skip_is_honored() {
     /* "main" appears in src files; skipping src must leave no hits. */
     let skipped = searchCode(".", "main", 10, Option<String>.None, ArrayList<String>())

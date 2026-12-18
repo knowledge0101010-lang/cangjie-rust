@@ -53,6 +53,8 @@ function cjSourceFiles(projectDir) {
 /**
  * Build + format + test gate report for a Cangjie project.
  * Order: cjfmt (format src/*.cj) -> BUILD -> TEST.
+ * If the root itself is not a cjpm project, subdirectories (depth 1,
+ * up to 10) that contain cjpm.toml are each gated in turn.
  * @returns {source:'cangjie', query, ok, output}
  */
 async function cjCheck(projectDir, opts = {}) {
@@ -62,6 +64,44 @@ async function cjCheck(projectDir, opts = {}) {
       output: 'cj-harness 하네스를 찾을 수 없습니다: ' + HARNESS
     };
   }
+
+  const hasToml = fs.existsSync(path.join(projectDir, 'cjpm.toml'));
+  if (hasToml) {
+    return cjCheckOne(projectDir, opts);
+  }
+
+  /* Multi-project mode: gate every immediate cjpm sub-project. */
+  let subProjects = [];
+  try {
+    subProjects = fs.readdirSync(projectDir, { withFileTypes: true })
+      .filter((e) => e.isDirectory())
+      .map((e) => path.join(projectDir, e.name))
+      .filter((d) => fs.existsSync(path.join(d, 'cjpm.toml')))
+      .slice(0, 10);
+  } catch { /* unreadable root */ }
+
+  if (subProjects.length === 0) {
+    return {
+      source: 'cangjie', query: '(cjcheck)', ok: false,
+      output: `${projectDir}에 cjpm.toml이 없고 cjpm 하위 프로젝트도 없습니다.`
+    };
+  }
+
+  const results = [];
+  let allOk = true;
+  for (const sub of subProjects) {
+    const r = await cjCheckOne(sub, opts);
+    allOk = allOk && r.ok;
+    results.push(`===== ${path.basename(sub)} =====\n${r.output}`);
+  }
+  return {
+    source: 'cangjie', query: '(cjcheck multi)', ok: allOk,
+    output: `하위 창제 프로젝트 ${subProjects.length}개 게이트:\n\n` + results.join('\n\n')
+  };
+}
+
+/** Gate exactly one cjpm project (assumes cjpm.toml exists). */
+async function cjCheckOne(projectDir, opts = {}) {
   const lines = [];
 
   /* Format gate: cjfmt -f on each src/*.cj (per-file, per toolchain docs). */
