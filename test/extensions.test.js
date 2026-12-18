@@ -13,11 +13,18 @@ const names = exts.map((x) => x.name).sort();
 console.log('loaded:', JSON.stringify(names));
 assert.deepStrictEqual(names, ['cangjie-support', 'codeforge-agent-support'], 'both extensions load');
 
-/* Cangjie project -> cangjie-support */
+/* Cangjie project -> cangjie-support (with gateCommand surfaced) */
 const cj = e.detectProject(path.join(FORGE, 'cangjie'), exts);
 console.log('cangjie ->', JSON.stringify(cj));
 assert.strictEqual(cj.extension, 'cangjie-support');
 assert.strictEqual(cj.marker, 'cjpm.toml');
+assert.ok(cj.gateCommand && cj.gateCommand.includes('--cjcheck'), 'gateCommand surfaces');
+
+/* Annotation line must include the gate hint (auto-linking). */
+const cb = require(path.join(FORGE, 'tools', 'hwsearch', 'lib', 'codebase.js'));
+const codeResult = cb.searchCode('searchCode', { root: path.join(FORGE, 'cangjie'), maxHits: 3 });
+console.log('annotation ->', codeResult.output.split('\n')[0]);
+assert.ok(codeResult.output.includes('게이트: hwsearch --cjcheck'), 'gate hint auto-linked');
 
 /* Electron app -> codeforge-agent-support */
 const app = e.detectProject(path.join(FORGE, 'apps', 'codeforge-agent'), exts);

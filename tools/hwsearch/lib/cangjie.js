@@ -100,6 +100,22 @@ async function cjCheck(projectDir, opts = {}) {
   };
 }
 
+/**
+ * When a gate fails, run the raw cjpm command once and extract the first
+ * ERROR_LINES non-empty lines so the report carries the actual compiler
+ * diagnostics, not just the FAIL verdict.
+ */
+const ERROR_LINES = 10;
+
+async function errorSnippet(projectDir, target) {
+  const res = await run('cjpm', [target], { cwd: projectDir, timeout: 300000 });
+  const lines = (res.stdout + '\n' + res.stderr)
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+  return lines.slice(0, ERROR_LINES).join('\n') || '(추가 오류 출력 없음)';
+}
+
 /** Gate exactly one cjpm project (assumes cjpm.toml exists). */
 async function cjCheckOne(projectDir, opts = {}) {
   const lines = [];
@@ -123,12 +139,22 @@ async function cjCheckOne(projectDir, opts = {}) {
   const build = await gate('BUILD', projectDir);
   lines.push(`BUILD: ${build.ok ? 'PASS' : 'FAIL'}`);
   lines.push(build.output);
+  if (!build.ok) {
+    lines.push('');
+    lines.push('BUILD 오류 스니펫 (원시 출력 첫 줄들):');
+    lines.push(await errorSnippet(projectDir, 'build'));
+  }
   let test = null;
   if (build.ok && !opts.buildOnly) {
     test = await gate('TEST', projectDir);
     lines.push('');
     lines.push(`TEST: ${test.ok ? 'PASS' : 'FAIL'}`);
     lines.push(test.output);
+    if (!test.ok) {
+      lines.push('');
+      lines.push('TEST 오류 스니펫 (원시 출력 첫 줄들):');
+      lines.push(await errorSnippet(projectDir, 'test'));
+    }
   }
   const ok = fmtOk && build.ok && (test ? test.ok : true);
   return { source: 'cangjie', query: '(cjcheck)', ok, output: lines.join('\n') };

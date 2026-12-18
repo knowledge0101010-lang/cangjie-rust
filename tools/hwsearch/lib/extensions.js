@@ -44,14 +44,16 @@ function loadExtensions() {
 
 /**
  * Detect which extension applies to a project root.
- * Returns { extension, marker } or null.
+ * Returns { extension, marker, gateCommand } or null. gateCommand is
+ * the manifest's hint for running this project type's gates.
  */
 function detectProject(root, extensions) {
   const abs = path.resolve(root);
   for (const ext of extensions) {
     for (const marker of ext.capabilities.projectMarkers || []) {
       if (fs.existsSync(path.join(abs, marker))) {
-        return { extension: ext.name, marker };
+        const gate = ext.capabilities.gateCommand || null;
+        return { extension: ext.name, marker, gateCommand: gate };
       }
     }
   }

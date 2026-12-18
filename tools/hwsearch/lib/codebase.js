@@ -44,6 +44,9 @@ function searchCode(query, opts = {}) {
     } else {
       lines.push(`[ext:${detected.extension}] ${detected.marker} 프로젝트 감지됨`);
     }
+    if (detected.gateCommand) {
+      lines.push(`  게이트: hwsearch ${detected.gateCommand.replace('<dir>', root)}`);
+    }
   }
 
   const hits = searchCodebase(root, query, { maxHits: opts.maxHits ?? 50, exts });
