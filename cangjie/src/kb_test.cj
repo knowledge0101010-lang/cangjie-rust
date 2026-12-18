@@ -78,3 +78,27 @@ public func kbQuery_respects_max() {
     let capped = kbQuery(KB_DB_MAX, "needle", 2)
     @Assert(capped.size, 2)
 }
+
+let KB_FIXTURE_JSON: String = "target/kb-fixtures-json"
+let KB_DB_JSON: String = "target/kb-json.cjkb"
+
+@Test
+public func kbQueryJson_reports_hits_and_escapes() {
+    kbWriteFixture(KB_FIXTURE_JSON, "quoted.md", "line with \"quotes\" and \\ backslash\nneedle here too\n")
+    kbBuild(KB_FIXTURE_JSON, KB_DB_JSON)
+    let json = kbQueryJson(KB_DB_JSON, "quotes", 0)
+    @Assert(json.startsWith("{\"tool\":\"hwsearchcj\",\"version\":\""), true)
+    @Assert(json.contains("\"command\":\"kb query\""), true)
+    @Assert(json.contains("\"count\":1"), true)
+    @Assert(json.contains("\\\"quotes\\\""), true)
+    @Assert(json.contains("\\\\"), true)
+    @Assert(json.endsWith("}"), true)
+}
+
+@Test
+public func kbQueryJson_error_case_has_error_field() {
+    let json = kbQueryJson("Z:/definitely/not/there.cjkb", "anything", 0)
+    @Assert(json.contains("\"count\":0"), true)
+    @Assert(json.contains("\"error\":"), true)
+    @Assert(json.endsWith("}"), true)
+}

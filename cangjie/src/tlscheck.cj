@@ -14,6 +14,7 @@ package hwsearchcj
  * failures surface as TlsException and are reported, never swallowed.
  */
 import std.collection.*
+import std.convert.*
 import stdx.net.http.*
 import stdx.net.tls.*
 import stdx.net.tls.common.*
@@ -78,4 +79,49 @@ public func tlsCheck(url: String): ArrayList<String> {
             }
     }
     return report
+}
+
+/*
+ * Run a TLS hostname verification check and render it as one JSON object:
+ *   {"tool":"hwsearchcj","version":"...","command":"tlscheck",
+ *    "url":"...","host":"...","status":"ok"|"tls-fail"|"error",
+ *    "httpStatus":N,          // -1 when no HTTP response was received
+ *    "message":"TLS OK: ..."}
+ * Built from the same report lines the plain output prints, so both
+ * renderers can never disagree about what happened.
+ */
+public func tlsCheckJson(url: String): String {
+    let report = tlsCheck(url)
+    var status = "error"
+    var message = ""
+    if (report.size > 0) {
+        message = report[0]
+        if (report[0].startsWith("TLS OK:")) {
+            status = "ok"
+        } else if (report[0].startsWith("TLS FAIL:")) {
+            status = "tls-fail"
+        }
+    }
+    var httpStatus: Int64 = -1
+    if (report.size > 1 && report[1].startsWith("HTTP status: ")) {
+        try {
+            httpStatus = Int64.parse(report[1][13..report[1].size])
+        } catch (_: Exception) {
+            httpStatus = -1
+        }
+    }
+    var host = ""
+    match (tlsExtractHost(url)) {
+        case Some(h) => host = h
+        case None => host = ""
+    }
+    let sb = StringBuilder()
+    sb.append("{\"tool\":\"hwsearchcj\",\"version\":\"${CLI_VERSION}\",\"command\":\"tlscheck\"")
+    sb.append(",\"url\":\"" + jsonEscape(url) + "\"")
+    sb.append(",\"host\":\"" + jsonEscape(host) + "\"")
+    sb.append(",\"status\":\"${status}\"")
+    sb.append(",\"httpStatus\":${httpStatus}")
+    sb.append(",\"message\":\"" + jsonEscape(message) + "\"")
+    sb.append("}")
+    return sb.toString()
 }

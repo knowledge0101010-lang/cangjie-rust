@@ -120,6 +120,7 @@ main(args: Array<String>) {
             let db = args[2]
             let pattern = args[3]
             var maxHits: Int64 = 0
+            var jsonOut = false
             var i = 4
             while (i < args.size) {
                 if (args[i] == "--max" && i + 1 < args.size) {
@@ -131,7 +132,14 @@ main(args: Array<String>) {
                         return
                     }
                 }
+                if (args[i] == "--json") {
+                    jsonOut = true
+                }
                 i += 1
+            }
+            if (jsonOut) {
+                println(kbQueryJson(db, pattern, maxHits))
+                return
             }
             let hits = kbQuery(db, pattern, maxHits)
             if (hits.size == 0) {
@@ -158,6 +166,18 @@ main(args: Array<String>) {
             printUsage()
             return
         }
+        var jsonOut = false
+        var i = 2
+        while (i < args.size) {
+            if (args[i] == "--json") {
+                jsonOut = true
+            }
+            i += 1
+        }
+        if (jsonOut) {
+            println(tlsCheckJson(args[1]))
+            return
+        }
         let report = tlsCheck(args[1])
         var k = 0
         while (k < report.size) {
@@ -178,15 +198,18 @@ main(args: Array<String>) {
 }
 
 func printUsage(): Unit {
-    println("hwsearchcj 0.5.0 (Cangjie core)")
+    println("hwsearchcj ${CLI_VERSION} (Cangjie core)")
     println("")
     println("Usage:")
-    println("  hwsearchcj search <pattern> [root] [--max N]   substring or /regex/ search")
+    println("  hwsearchcj search <pattern> [root] [--max N] [--only ext] [--skip dir]")
+    println("      substring or /regex/ search (--skip is repeatable)")
     println("  hwsearchcj kb build <root> [out]               consolidate a doc tree into one index file")
-    println("  hwsearchcj kb query <db> <pattern> [--max N]    query a knowledge index (substring or /regex/)")
+    println("  hwsearchcj kb query <db> <pattern> [--max N] [--json]")
+    println("      query a knowledge index (substring or /regex/)")
     println("  hwsearchcj scan                                local Huawei environment report")
-    println("  hwsearchcj tlscheck <https-url>                 TLS certificate hostname verification")
+    println("  hwsearchcj tlscheck <https-url> [--json]       TLS certificate hostname verification")
     println("  hwsearchcj help                                this message")
     println("")
     println("Pattern form /body/ runs in regex mode (std.regex, Unicode flag).")
+    println("--json prints machine-readable output for kb query and tlscheck.")
 }

@@ -216,3 +216,73 @@ func kbSearchBlock(rel: String, content: String, pattern: String, re: Option<Reg
         i += 1
     }
 }
+
+/*
+ * Render one "rel:line: text" hit entry as a JSON object fragment.
+ * The plain format is the documented contract, so the first two colons
+ * separate path and line number from the text payload.
+ */
+func kbHitToJson(h: String): String {
+    var i1 = 0
+    while (i1 < h.size && h[i1] != 58) { /* ':' */
+        i1 += 1
+    }
+    let path = h[0..i1]
+    var j = i1 + 1
+    while (j < h.size && h[j] != 58) { /* ':' */
+        j += 1
+    }
+    var line: Int64 = 0
+    try {
+        line = Int64.parse(h[(i1 + 1)..j])
+    } catch (_: Exception) {
+        line = 0
+    }
+    var text = h[(j + 1)..h.size]
+    if (text.size > 0 && text[0] == 32) { /* single leading space of the plain format */
+        text = text[1..text.size]
+    }
+    return "{\"path\":\"" + jsonEscape(path) + "\",\"line\":${line},\"text\":\"" + jsonEscape(text) + "\"}"
+}
+
+/*
+ * Query a knowledge index and render the result as one JSON object:
+ *   {"tool":"hwsearchcj","version":"...","command":"kb query",
+ *    "db":"...","pattern":"...","count":N,
+ *    "hits":[{"path":"rel","line":1,"text":"..."}],
+ *    "error":"..."}            // "error" present only when something failed
+ */
+public func kbQueryJson(dbFile: String, pattern: String, maxHits: Int64): String {
+    let hits = kbQuery(dbFile, pattern, maxHits)
+    let entryJson = ArrayList<String>()
+    var error = ""
+    for (h in hits) {
+        if (h.startsWith("ERROR:")) {
+            if (error == "") {
+                error = h
+            }
+        } else {
+            entryJson.add(kbHitToJson(h))
+        }
+    }
+    let sb = StringBuilder()
+    sb.append("{\"tool\":\"hwsearchcj\",\"version\":\"${CLI_VERSION}\",\"command\":\"kb query\"")
+    sb.append(",\"db\":\"" + jsonEscape(dbFile) + "\"")
+    sb.append(",\"pattern\":\"" + jsonEscape(pattern) + "\"")
+    sb.append(",\"count\":${entryJson.size}")
+    sb.append(",\"hits\":[")
+    var k = 0
+    while (k < entryJson.size) {
+        if (k > 0) {
+            sb.append(",")
+        }
+        sb.append(entryJson[k])
+        k += 1
+    }
+    sb.append("]")
+    if (error != "") {
+        sb.append(",\"error\":\"" + jsonEscape(error) + "\"")
+    }
+    sb.append("}")
+    return sb.toString()
+}

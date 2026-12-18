@@ -40,3 +40,12 @@ public func tlsExtractHost_empty_host_rejected() {
     @Assert(tlsHostOf("https://"), "<none>")
     @Assert(tlsHostOf("https:///path"), "<none>")
 }
+
+@Test
+public func tlsCheckJson_bad_url_is_error_status() {
+    let json = tlsCheckJson("http://plain.example.com")
+    @Assert(json.contains("\"status\":\"error\""), true)
+    @Assert(json.contains("\"host\":\"\""), true)
+    @Assert(json.contains("\"httpStatus\":-1"), true)
+    @Assert(json.endsWith("}"), true)
+}

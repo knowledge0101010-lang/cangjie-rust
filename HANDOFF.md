@@ -34,7 +34,7 @@
 
 ## 다음 세션 할 일
 
-1. `kb`·`tlscheck`의 `--json` 출력 (볼트 세션 영역 — 조율 후)
+1. ~~`kb`·`tlscheck`의 `--json` 출력~~ **완료 (v0.6.0, 볼트 세션)**: `kb query --json`·`tlscheck --json` — 스키마는 아래 "JSON 출력 계약" 참조, Node 소비측 연결은 다음 과제
 2. 확장 매니페스트에 `gateCommand` 자동 연결 (cangjie-support의 --cjcheck 힌트 활용)
 3. 게이트 실패 시 오류 스니펫 자동 추출 (BUILD FAIL 시 원시 오류 첫 10줄)
 4. 영구 위치(~/cangjie-vibe/repos/cangjie-forge) 동기화 — 볼트 세션 수행 예정, v0.5.0 기준으로
@@ -55,3 +55,16 @@ $H agent "TEST $P"    # → OK ok (22개)
 - 독점 소프트웨어 코드 읽기·추출·재현 금지 (구조 참고만)
 - 창제 API는 KB 계약(QUERY) → 구현 → 게이트(BUILD/TEST) → 교훈(LESSON)
 - 모든 코드 오리지널, MIT 재공개
+
+## JSON 출력 계약 (v0.6.0, 볼트 세션 구현)
+
+`kb query --json` (stdout 1줄, 항상 유효 JSON — Node JSON.parse 검증 완료):
+  {"tool":"hwsearchcj","version":"0.6.0","command":"kb query","db":..,"pattern":..,"count":N,
+   "hits":[{"path":"rel","line":1,"text":".."}], "error":".."(실패시에만)}
+
+`tlscheck --json`:
+  {"tool":"hwsearchcj","version":"0.6.0","command":"tlscheck","url":..,"host":..,
+   "status":"ok"|"tls-fail"|"error","httpStatus":N(-1=무응답),"message":".."}
+
+- 이스케이프: RFC 8259 준수(", \, \n, \r, \t — 그 외 제어바이트는 제거)
+- 버전 필드는 CLI_VERSION(package.json 동기)
