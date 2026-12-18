@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# 창한 CLI 래퍼
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"

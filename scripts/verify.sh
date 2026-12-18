@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# 창한 검증 (이력 보존 저장소 — 활성 개발은 cangjie-forge)
+# verification: run everything available, skip missing toolchains
 #
-#   bash scripts/verify.sh           # 가능한 검증 전부 (없는 툴체인은 건너뜀)
-#   bash scripts/verify.sh --light   # 파이썬만: 엔진 자체·골든 테스트 + 스케치
+#   bash scripts/verify.sh           # all checks (skips missing toolchains)
+#   bash scripts/verify.sh --light   # python only: engine self + golden, sketches
 #
-# 창제 SDK 환경 스크립트가 필요하면 명시적으로 지정한다:
+# SDK env script is opt-in:
 #   CHANGHAN_ENVSETUP=/path/to/envsetup.sh bash scripts/verify.sh
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -12,22 +12,22 @@ cd "$ROOT"
 LIGHT=0
 [[ "${1:-}" == "--light" ]] && LIGHT=1
 
-echo "== 엔진 테스트 (자체 + 골든) =="
+echo "== engine tests (self + golden) =="
 python3 -m engine test
 
-echo "== 파이썬 스케치 =="
+echo "== python sketch =="
 python3 sketches/python/sketch.py
 
 if [[ "$LIGHT" -eq 1 ]]; then
-  echo "VERIFY_OK (light: cargo/cjpm 생략)"
+  echo "VERIFY_OK (light: cargo/cjpm skipped)"
   exit 0
 fi
 
 if command -v cargo >/dev/null 2>&1; then
-  echo "== 러스트 스케치 =="
+  echo "== rust sketch =="
   (cd sketches/rust && cargo test -q)
 else
-  echo "건너뜀: cargo 없음 — 러스트 스케치 생략"
+  echo "skip: no cargo, rust sketch skipped"
 fi
 
 if [[ -n "${CHANGHAN_ENVSETUP:-}" && -f "$CHANGHAN_ENVSETUP" ]]; then
@@ -39,15 +39,15 @@ if [[ -n "${CANGJIE_HOME:-}" ]]; then
 fi
 
 if command -v cjpm >/dev/null 2>&1; then
-  echo "== 창제 스케치 =="
+  echo "== cangjie sketch =="
   (cd sketches/cangjie && cjpm build && cjpm run)
-  echo "== 예제 =="
+  echo "== examples =="
   for f in examples/*.cjh; do
     echo "-- $f"
     python3 -m engine run "$f"
   done
 else
-  echo "건너뜀: PATH에 cjpm 없음 — 창제·예제 실행 생략 (번역·골든 검증은 위에서 완료)"
+  echo "skip: no cjpm on PATH, cangjie/examples skipped (translate + golden already verified above)"
 fi
 
 echo "FULL_OK"

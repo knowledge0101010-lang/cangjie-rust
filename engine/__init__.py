@@ -1,8 +1,3 @@
-"""창한 번역 엔진 — .cjh(한글 표면) → .cj(공식 창제).
-
-화웨이 공식 제품이 아니며 창제 SDK의 원본 소유자가 아닙니다. NOTICE.md 참고.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -17,9 +12,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# Longest-first keyword map (Han UX → Cangjie). See spec/KEYWORD_MAP.md
+# Longest-first keyword map (Korean surface -> Cangjie).
 KEYWORD_MAP: list[tuple[str, str]] = [
-    ("출력오류", "println"),  # 1차: stdout로 대체
+    ("출력오류", "println"),
     ("아니면", "else"),
     ("함수", "func"),
     ("반환", "return"),
@@ -95,7 +90,6 @@ def _word_replace(src: str, kr: str, en: str) -> str:
 
 
 def _fix_if_imyun(src: str) -> str:
-    # 만약 COND 이면 {  →  if (COND) {
     return re.sub(
         r"\bif\s+(.+?)\s+이면\s*\{",
         lambda m: f"if ({m.group(1).strip()}) {{",
@@ -104,7 +98,6 @@ def _fix_if_imyun(src: str) -> str:
 
 
 def _fix_while_soz(src: str) -> str:
-    # COND 동안 { → while (COND) {
     src = re.sub(
         r"(?<![0-9A-Za-z_])(.+?)\s+while\s*\{",
         lambda m: f"while ({m.group(1).strip()}) {{",
@@ -151,12 +144,10 @@ def _fix_func_arrow(src: str) -> str:
     src = re.sub(r"\bfunc\s+메인\s*\([^)]*\)\s*(:\s*\w+)?", "main()", src)
     src = re.sub(r"main\(\)\{", "main() {", src)
     src = re.sub(r"\)\{", ") {", src)
-    # bare: main already after 메인 keyword map? 메인 not in map — handle hangul main name
     return src
 
 
 def _fix_bare_if(src: str) -> str:
-    # if COND { without parens (when 이면 already stripped)
     def repl(m: re.Match[str]) -> str:
         cond = m.group(1).strip()
         if cond.startswith("("):
@@ -171,7 +162,6 @@ def translate(source: str) -> str:
     out = masked
     for kr, en in sorted(KEYWORD_MAP, key=lambda kv: -len(kv[0])):
         out = _word_replace(out, kr, en)
-    # leftover 이면 (if pattern missed)
     out = _word_replace(out, "이면", "")
     out = _fix_if_imyun(out)
     out = _fix_bare_if(out)
@@ -179,7 +169,6 @@ def translate(source: str) -> str:
     out = _fix_for_in(out)
     out = _fix_match(out)
     out = _fix_func_arrow(out)
-    # collapse double spaces from 이면 removal
     out = re.sub(r"[ \t]{2,}", " ", out)
     return _unmask(out, slots)
 
@@ -275,21 +264,21 @@ def _self_test() -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="cjh", description="창한: 한글 → 창제 번역 엔진")
+    p = argparse.ArgumentParser(prog="cjh", description="translate .cjh to .cj")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    t = sub.add_parser("translate", help="번역만 수행")
+    t = sub.add_parser("translate", help="translate only")
     t.add_argument("input", type=Path)
     t.add_argument("-o", "--output", type=Path)
 
-    r = sub.add_parser("run", help="번역 후 cjpm으로 실행")
+    r = sub.add_parser("run", help="translate then run via cjpm")
     r.add_argument("input", type=Path)
 
-    sub.add_parser("test", help="자체·골든 테스트")
+    sub.add_parser("test", help="self + golden tests")
 
     args = p.parse_args(argv)
     if args.cmd in ("translate", "run") and not args.input.is_file():
-        print(f"파일 없음: {args.input}", file=sys.stderr)
+        print(f"file not found: {args.input}", file=sys.stderr)
         return 1
     if args.cmd == "translate":
         out = translate_file(args.input)
@@ -297,7 +286,7 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 args.output.write_text(out, encoding="utf-8")
             except OSError as e:
-                print(f"출력 실패: {e}", file=sys.stderr)
+                print(f"write failed: {e}", file=sys.stderr)
                 return 1
         else:
             sys.stdout.write(out)
