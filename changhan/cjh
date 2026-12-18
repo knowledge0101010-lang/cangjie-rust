@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# 창한 CLI 래퍼
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
-# python3가 Windows 스토어 스텁인 환경 회피 — 실제 구동되는 인터프리터 선택
+# avoid the Windows Store python3 stub: pick an interpreter that actually runs
 PY=python3
 command -v python3 >/dev/null 2>&1 && python3 -c 'import sys' >/dev/null 2>&1 || PY=python
 exec "$PY" -m engine "$@"
