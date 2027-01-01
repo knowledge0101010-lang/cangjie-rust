@@ -22,10 +22,10 @@ def tidy(code):
     if not shutil.which("rustfmt"):
         return code
     done = subprocess.run(["rustfmt", "--edition", "2021", "--emit", "stdout", "--config",
-                           "max_width=110,skip_children=true,unstable_features=true"], input=code, text=True,
+                           "max_width=110,skip_children=true,unstable_features=true"], input=code, encoding="utf-8",
                           capture_output=True)
     if done.returncode or not done.stdout:
-        done = subprocess.run(["rustfmt", "--edition", "2021"], input=code, text=True, capture_output=True)
+        done = subprocess.run(["rustfmt", "--edition", "2021"], input=code, encoding="utf-8", capture_output=True)
     return done.stdout if done.returncode == 0 and done.stdout else code
 
 
@@ -33,7 +33,8 @@ def build(source, folder):
     code = tidy(translate(source.read_text(encoding="utf-8")))
     (folder / "src").mkdir(parents=True, exist_ok=True)
     (folder / "src/main.rt").write_text(HEADER.format(name=source.name) + code, encoding="utf-8")
-    (folder / "src/cj.rt").write_text((pathlib.Path(__file__).parent / "runtime.rt").read_text())
+    runtime = pathlib.Path(__file__).parent / "runtime.rt"
+    (folder / "src/cj.rt").write_text(runtime.read_text(encoding="utf-8"), encoding="utf-8")
 
 
 def main():

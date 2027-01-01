@@ -53,13 +53,15 @@ FAILS = {
 def expected(source):
     own = HERE / "expected" / f"{source.parent.name}.txt"
     if own.exists():
-        return own.read_text().splitlines()
-    m = re.search(r"^// *output:? *\n((?://.*\n?)*)", source.read_text(), re.I | re.M)
+        return own.read_text(encoding="utf-8").splitlines()
+    m = re.search(r"^// *output:? *\n((?://.*\n?)*)", source.read_text(encoding="utf-8"), re.I | re.M)
+    if m is None:
+        raise ValueError("no `// Output:` comment, and no file in tests/expected")
     return [line[2:].strip() for line in m.group(1).splitlines()]
 
 
 def execute(folder):
-    return subprocess.run([compile_with_rustc(folder)], capture_output=True, text=True, timeout=20)
+    return subprocess.run([compile_with_rustc(folder)], capture_output=True, encoding="utf-8", timeout=20)
 
 
 def case(source, folder):
@@ -75,6 +77,7 @@ def case(source, folder):
     done = execute(folder)
     got = [line.strip() for line in done.stdout.splitlines()]
     want = [line.strip() for line in expected(source)]
+    # A lesson may end with any exit code, since main can return an integer. A panic writes to stderr.
     if got != want or done.stderr:
         return "FAILED", f"{name}: found {got}, expected {want} {done.stderr}"
     return "passed", name
@@ -91,7 +94,7 @@ def wrong(text, part):
 def fails(text, part, folder):
     source = folder / "case.cj"
     folder.mkdir()
-    source.write_text(text)
+    source.write_text(text, encoding="utf-8")
     build(source, folder)
     done = execute(folder)
     return ("passed" if done.returncode and part in done.stderr else "FAILED"), f"{text!r}: {done}"
@@ -122,7 +125,7 @@ def main():
                     print("  FAILED", text)
         if len(sys.argv) > 1:
             files = [f for f in sorted(t.glob("*/src/main.rt"))] + [HERE.parent / "cj2rt/runtime.rt"]
-            done = subprocess.run([HERE / "rattle_syntax.sh", sys.argv[1], *files], capture_output=True, text=True)
+            done = subprocess.run([HERE / "rattle_syntax.sh", sys.argv[1], *files], capture_output=True, encoding="utf-8")
             lines = done.stdout.splitlines()
             print(f"Rattle's reference parser: {sum(x.startswith('parses') for x in lines)} of {len(files)} files parse")
             if done.returncode:

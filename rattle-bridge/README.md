@@ -26,6 +26,7 @@ python3 -m cj2rt ../lessons/intermediate/03-Enums/script.cj -o out/enums
 | `\|>`, `~>`, `??`, `?.`, `?T` 자동 `Some` | 호출, 클로저 합성, `match`, `Some(..)` |
 | 클로저가 잡은 `var` | `Rc<RefCell<T>>` |
 | `Array` (조각이 원소를 공유), `HashMap` (삽입 순서) | `cj.rt`의 `CjArray`, `CjMap` |
+| 한글 등 ASCII 밖의 이름 | `이름` → `_uc774_ub984` (Rattle의 이름은 ASCII만 허용) |
 | 정수 넘침, 범위 밖 색인, 잡히지 않은 `throw` | 패닉 |
 
 ## 아직 거부하는 것

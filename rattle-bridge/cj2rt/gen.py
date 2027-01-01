@@ -2280,6 +2280,15 @@ class Gen:
         return f"'{label}: for {v} in {it} {{\n{head}{body}}}"
 
 
+def ascii_names(code):
+    """Spells names in ASCII, as Rattle requires. Strings and characters stay as they are."""
+    def spell(m):
+        if m.group(1) is None:
+            return m.group()
+        return "".join(c if c.isascii() else f"_u{ord(c):x}" for c in m.group())
+    return re.sub(r'''"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])'|([^\W\d]\w*)''', spell, code, flags=re.S)
+
+
 def translate(src):
     """Translates a Cangjie program. Gives the text of main.rt, without its header."""
-    return Gen(src).run()
+    return ascii_names(Gen(src).run())
