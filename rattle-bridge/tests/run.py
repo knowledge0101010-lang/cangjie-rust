@@ -13,6 +13,7 @@ from cj2rt.__main__ import build  # noqa: E402
 from cj2rt.gen import translate  # noqa: E402
 from cj2rt.syntax import CjError  # noqa: E402
 from rust import compile_with_rustc  # noqa: E402
+from small import SMALL  # noqa: E402
 
 # Lessons that cj2rt refuses, each with a part of the reason. Any other lesson has to work.
 REFUSED = {
@@ -21,7 +22,6 @@ REFUSED = {
     "05-regex": "Regex", "06-sorting": "Random", "07-JSON": "JsonValue", "08-Time": "DateTime",
     "09-random": "Random", "16-TCP": "TcpServerSocket", "17-UDP": "UdpSocket",
     "18-HTTP": "..", "20-effectHandlers": "effect handlers", "21-resumption": "effect handlers",
-    "04-Function_Overloading": "base class",
 }
 # Lessons whose threads print in an order that isn't fixed, so their lines are compared as a set.
 UNORDERED = {"10-threads", "13-thread_variables"}
@@ -34,7 +34,20 @@ WRONG = {
     "main() { println(y) }": "not declared",
     "func f(): Int64 { }\nmain() { }": "expected a value",
     "struct P { var x = 0\n func f() { x = 1 } }\nmain() { }": "only a mut function",
-    "open class A {}\nclass B <: A {}\nmain() { let a: A = B() }": "base class",
+    "open class A {}\nclass B <: A {}\nmain() { let b: B = A() }": "expected B, found A",
+    "open class A {}\nclass B <: A {}\nclass C <: A {}\nmain() { let b: B = C() }": "expected B, found C",
+    "open class A {}\nclass B <: A { func f() { } }\nmain() { let a: A = B()\n a.f() }": "no supported method f",
+    "class A {}\nclass B <: A {}\nmain() { }": "is not open",
+    "open class A <: A {}\nmain() { }": "inherits",
+    "open class A { func f() { } }\nclass B <: A { func f() { } }\nmain() { }": "cannot be overridden",
+    "abstract class A { func f(): Unit }\nclass B <: A { }\nmain() { }": "B lacks a body of f of A",
+    "abstract class A { func f(): Unit }\nmain() { let a = A() }": "is abstract",
+    "abstract class A { func f(): Unit }\nclass B <: A { func f(): Unit { super.f() } }\nmain() { }": "is abstract",
+    "abstract class A { func f(): Int64 }\nclass B <: A { func f(): String { \"\" } }\nmain() { }": "expected Int64",
+    "class A { func f() { super.f() } }\nmain() { }": "outside a subclass",
+    "open class A {}\nclass B<T> <: A {}\nmain() { let a: A = B<Int64>() }": "generic B",
+    "func f<T>(x: T): Bool { x is String }\nmain() { }": "type parameter",
+    "open class A {}\nclass B <: A {}\nfunc f(a: A, b: B) { }\nfunc f(b: B, a: A) { }\nmain() { f(B(), B()) }": "ambiguous",
     "interface I { func f(): Unit }\nclass C <: I {}\nmain() { }": "lacks f()",
     "main() { let f = spawn { x: Int64 => 1 } }": "no parameters",
     "main() { let f: Future<String> = spawn { 1 } }": "expected String, found Int64",
@@ -50,8 +63,6 @@ WRONG = {
     "class C {}\nmain() { try (c = C()) { } }": "not a Resource",
     "class C { let x: Int64\n init() { try { x = 1 } finally { } } }\nmain() { }": "inside a try in init",
     "main() { try { } catch (e: Exception) { } handle (e: X) { } }": "effect handlers",
-    "open class A <: Exception { let x = 1 }\nclass B <: A {}\n"
-    "main() { try { } catch (e: A) { println(e.x) } }": "with subclasses",
 }
 # Programs that must stop with an exception.
 FAILS = {
@@ -118,6 +129,16 @@ def case(source, folder, extra=""):
     return "passed", name
 
 
+def small(name, folder, extra):
+    text, want = SMALL[name]
+    folder.mkdir()
+    source = folder / "case.cj"
+    source.write_text(text + extra, encoding="utf-8")
+    build(source, folder)
+    done = execute(folder)
+    return ("passed" if done.stdout.strip() == want and not done.stderr else "FAILED"), f"{name}: {done}"
+
+
 def wrong(text, part):
     try:
         translate(text)
@@ -151,6 +172,9 @@ def main():
                     pool.submit(guarded, case, s, t / f"value{i}", CATCHES) for i, s in enumerate(sources)],
                 "programs, with threads": [
                     pool.submit(guarded, case, s, t / f"thread{i}", THREADS) for i, s in enumerate(sources)],
+                "small programs, in each way": [
+                    pool.submit(guarded, small, n, t / f"small{i}_{j}", x)
+                    for i, n in enumerate(SMALL) for j, x in enumerate(("", CATCHES, THREADS))],
                 "wrong programs": [pool.submit(guarded, wrong, *w) for w in WRONG.items()],
                 "failing programs": [pool.submit(guarded, fails, *w, t / f"fail{i}") for i, w in enumerate(FAILS.items())]}
         bad = 0

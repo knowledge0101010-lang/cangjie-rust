@@ -21,7 +21,9 @@ python3 -m cj2rt ../lessons/intermediate/03-Enums/script.cj -o out/enums
 | `struct` (값 복사) | 복사 지점마다 `clone` |
 | `interface` 값 | `Box<dyn I>` |
 | `enum`, `match`, `where` 가드 | `enum`, 이름표 붙은 블록과 `if let` |
-| 상속 | 부모의 필드와 메서드를 자식에 복사 |
+| 상속 | 부모의 필드와 메서드를 자식에 복사. `super.f()`는 부모 것의 복사본을 호출 |
+| 부모 클래스 타입의 값, 추상 클래스 | 실제 클래스 중 하나를 담는 `enum CjAny..`. 호출을 실제 클래스로 전달하고 객체는 그대로 공유 |
+| `is`, `as`, `case d: Dog` | 그 `enum`의 `match`. 인터페이스 값에는 `downcast_ref` |
 | `extend`, `prop`, `operator func` | 트레이트, `get_`/`set_` 메서드, `op_` 메서드 |
 | `\|>`, `~>`, `??`, `?.`, `?T` 자동 `Some` | 호출, 클로저 합성, `match`, `Some(..)` |
 | 클로저가 잡은 `var` | `Rc<RefCell<T>>` |
@@ -42,9 +44,10 @@ Rattle에서 패닉은 프로그램을 끝내고 `catch_unwind`는 `Err`를 내�
 
 - `spawn(문맥)`, `ReadWriteLock`, `Semaphore`, `Barrier`, `Timer`, `AtomicReference`의 `compareAndSwap`, 스레드 이름, 처리되지 않은 예외의 처리기 등록
 - 효과 처리기(`perform`, `handle`, `resume`)
-- 하위 클래스가 있는 사용자 예외 클래스로 잡은 변수에서 `message`, `toString()`, `is`, 다시 던지기 외의 것 쓰기
 - `init` 안의 `try`에서 필드에 첫 값 넣기, 예외의 `message`를 가리는 필드, 스택 추적, `Error` 계열
-- 자식 객체를 부모 클래스 타입으로 쓰기, 실행 중 타입 검사, 추상 클래스, 매크로, `foreign`
+- 제네릭 클래스의 상속, 제네릭 추상 클래스, 제네릭 자식을 부모 타입으로 쓰기, 타입 매개변수에 따라 달라지는 타입 검사
+- 인터페이스 값을 상위 인터페이스 타입으로 쓰기, `Array<자식>`을 `Array<부모>`로 쓰기, `init` 안의 `super.멤버`
+- 매크로, `foreign`
 - `Float16`, `VArray`, 파일·네트워크·정규식·JSON·시간·난수 라이브러리
 
 ## 공식 문서에서 확인하지 못한 세부 사항
@@ -59,6 +62,8 @@ Rattle에서 패닉은 프로그램을 끝내고 `catch_unwind`는 `Err`를 내�
 - `fetchAdd`, `fetchSub`의 넘침: 값이 한 바퀴 돌게 했습니다.
 - `condition()`: 잠근 스레드만 부를 수 있게 했습니다.
 - `Monitor`, `ReentrantMutex`: 1.0.0 문서의 `Mutex`, `Condition`과 같은 뜻으로 옮겼습니다.
+- 부모 타입으로 부른 메서드: 실제 객체의 것을 실행합니다. `super.f()`는 그 메서드를 선언한 클래스의 부모 것을 실행합니다.
+- `open`이나 `override`가 아닌 메서드의 재정의: 거부합니다. 재정의한 메서드가 더 구체적인 타입을 돌려주는 것은 받아들입니다.
 - `ConcurrentModificationException`의 상위 클래스: `Exception`으로 했습니다.
 
 ## 시험

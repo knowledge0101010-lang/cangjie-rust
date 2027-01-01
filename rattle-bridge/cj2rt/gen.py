@@ -10,6 +10,7 @@ Representation:
              first value inside a `try`, since Rust can't see that it has one after that
   exception  in a program that catches, `cj::Thrown` in an `Err`; each function gives a Result, and `may` passes an
              error on to the `try` around it or to the caller. In any other program, a panic.
+  subclasses a value of a class that has any, or is abstract, is an enum of the exact classes that it may have
   threads    a program that uses them has `Arc` for `Rc` and a lock for `RefCell`, and always gives Results, since an
              exception ends only its thread
 Anything else is refused with CjError. Nothing is translated by guess.
@@ -57,8 +58,6 @@ EXC = {"Exception": None, "ArithmeticException": "Exception", "OverflowException
        "NegativeArraySizeException": "Exception", "NoneValueException": "Exception", "TimeoutException": "Exception",
        "UnsupportedException": "Exception", "IllegalSynchronizationStateException": "Exception",
        "ConcurrentModificationException": "Exception"}
-# A caught exception of a class that has subclasses. What it has beyond an Exception is out of reach.
-CAUGHT = ("Caught",)
 # Classes of the libraries for threads and time: how many type arguments they take, and their Rust form.
 LIB = {"Future": (1, "cj::CjFuture"), "ThreadLocal": (1, "cj::CjThreadLocal"), "AtomicReference": (1, "cj::CjAtomic"),
        "AtomicBool": (0, "cj::CjAtomic<bool>"), **{f"Atomic{k}": (0, f"cj::CjAtomic<{v}>") for k, v in INTS.items()},
@@ -190,6 +189,7 @@ class Fn:
         self.self_ty, self.self_kind, self.mutates = self_ty, self_kind, False
         self.returns = []
         self.frames = []
+        self.origin = None        # the type that declares the function, if a subclass has a copy of it
 
 
 class Frame:
@@ -257,8 +257,6 @@ class Gen:
         t = prune(t)
         if isinstance(t, TV):
             return "_"
-        if t == CAUGHT:
-            return "an exception of a class with subclasses"
         if t[0] == "fn":
             return f"({', '.join(map(self.show, t[2:]))}) -> {self.show(t[1])}"
         if t[0] == "tuple":
@@ -301,13 +299,15 @@ class Gen:
         name, args = t[0], [self.rust(a) for a in t[1:]]
         if name in PRIM:
             return PRIM[name]
-        if name in EXC or t == CAUGHT:
+        if name in EXC:
             return "cj::Thrown"
         if name == "fn":
             both = " + Send + Sync" if self.threads else ""
             return f"{self.rc}<dyn Fn({', '.join(args[1:])}) -> {self.res(args[0])}{both}>"
         if name == "tuple":
             return f"({', '.join(args)})"
+        if name in self.families:
+            return self.families[name]
         name = self.libs[name][1] if name in self.libs else CONT.get(name, ident(name))
         name += f"<{', '.join(args)}>" if args else ""
         return f"Box<dyn {name}>" if self.is_interface(t) else name
@@ -359,7 +359,12 @@ class Gen:
                 return f"Some({self.coerce(code, a, b[1], n)})"
             if b[0] in EXC:
                 if b[0] in self.kinds(a[0]):
-                    return code if a[0] in EXC else f"cj::Thrown::of({code})"
+                    return self.thrown(code, a)
+            da = self.decl_of(a)
+            if da and da.kind == "class" and b[0] in self.ancestors(da):
+                if da.tparams:
+                    self.err(n, f"using a generic {a[0]} as its base class {b[0]} is not supported")
+                return f"{code}.cj_to_{b[0]}()" if a[0] in self.families else self.lift(code, a, b)
             if self.is_interface(b) and a[0] != b[0]:
                 for s in self.supers(a):
                     if s[0] == b[0] and self.unify(s, b):
@@ -367,11 +372,164 @@ class Gen:
                             self.err(n, f"converting interface {a[0]} to {b[0]} is not supported")
                         return f"(Box::new({code}) as {self.rust(b)})"
         if not self.unify(a, b):
-            da = self.decl_of(a)
-            if da and da.kind == "class" and not isinstance(b, TV) and b[0] in self.ancestors(da):
-                self.err(n, f"using a {a[0]} as its base class {b[0]} is not supported; use an interface")
             self.err(n, f"expected {self.show(b)}, found {self.show(a)}")
         return code
+
+    # ---- Subclasses
+    def find_families(self):
+        """Finds the classes whose values may be of several exact classes, and names an enum for each."""
+        self.subs = {}
+        for d in self.types.values():
+            if d.kind == "class" and not d.tparams:
+                for b in self.ancestors(d):
+                    self.subs.setdefault(b, []).append(d)
+        for d in self.types.values():
+            if d.kind == "class" and d.name != "CjException" and (d.name in self.subs or "abstract" in d.mods):
+                name = "CjAny" + d.name
+                while name in self.types:
+                    name += "_"
+                self.families[d.name] = name
+
+    def variants(self, name):
+        """The classes that a value of a class may really have."""
+        return [d for d in [self.types[name], *self.subs.get(name, [])] if "abstract" not in d.mods]
+
+    def lift(self, code, exact, t):
+        """Makes a value of a type from a handle of an exact class."""
+        if self.is_interface(t):
+            return f"(Box::new({self.lift(code, exact, exact)}) as {self.rust(t)})"
+        if t[0] not in self.families:
+            return code
+        if self.types[exact[0]].tparams:
+            self.err(self.types[exact[0]], f"using a generic {exact[0]} as its base class {t[0]} is not supported")
+        return f"{self.families[t[0]]}::{ident(exact[0])}({code})"
+
+    def thrown(self, code, t):
+        if t[0] in EXC:
+            return code
+        return f"{code}.cj_thrown()" if t[0] in self.families else f"cj::Thrown::of({code})"
+
+    def method_key(self, f):
+        """What a method must have in common with one that it overrides."""
+        m = {p: (f"#{i}",) for i, p in enumerate(f.tparams)}
+        return [subst(p.ty, m) for p in f.params]
+
+    def version(self, d, f):
+        """The method that a class has in the place of one from above it."""
+        return next((x for x in d.methods.get(f.name, []) if self.method_key(x) == self.method_key(f)), f)
+
+    def version_result(self, x, f):
+        return subst(self.result(x, {}), dict(zip(x.tparams, ((p,) for p in f.tparams))))
+
+    def family(self, d):
+        """The enum of a class with subclasses. It passes each use on to the exact class."""
+        name, vs = self.families[d.name], self.variants(d.name)
+        def arms(make, me="*self"):
+            if not vs:
+                return f"match {me} {{}}"
+            return "match self { " + ", ".join(f"{name}::{ident(x.name)}(o) => {make(x)}" for x in vs) + " }"
+        out = []
+        for f in d.fields:
+            t = self.rust(self.field_type(f))
+            out.append(f"fn get_{f.name}(&self) -> {t} {{ {arms(lambda x: f'o.get_{f.name}()')} }}\n")
+            if f.mut:
+                out.append(f"fn set_{f.name}(&self, value: {t}) {{ {arms(lambda x: f'o.set_{f.name}(value)')} }}\n")
+        for f in [f for fs in d.methods.values() for f in fs]:
+            keep = dict(self.tps)
+            g = self.generics(f.tparams, f.bounds, f)
+            ret = self.ret_of(f)
+            ps = "".join(f", a{i}: {self.rust(self.check_type(p.ty, p))}" for i, p in enumerate(f.params))
+            args = ", ".join(f"a{i}" for i in range(len(f.params)))
+            def run(x):
+                y = self.version(x, f)
+                return self.adapt(f"o.{y.rust}({args})", self.version_result(y, f), ret, y)
+            out.append(f"fn {f.rust}{g}(&self{ps}){self.arrow(ret)} {{ {arms(run)} }}\n")
+            self.tps = keep
+        for p in d.props.values():
+            ty = self.check_type(p.ty, p)
+            for x in vs:
+                if self.check_type(x.props[p.name].ty, p) != ty:
+                    self.err(x.props[p.name], f"property {p.name} must be a {self.show(ty)}, as in {d.name}")
+            t = self.rust(ty)
+            out.append(f"fn get_{p.name}(&self) -> {self.res(t)} {{ {arms(lambda x: f'o.get_{p.name}()')} }}\n")
+            if p.set or "mut" in p.mods:
+                for x in vs:
+                    if not x.props[p.name].set:
+                        self.err(x.props[p.name], f"property {p.name} has no set()")
+                out.append(f"fn set_{p.name}(&self, value: {t}){self.arrow(UNIT)} "
+                           f"{{ {arms(lambda x: f'o.set_{p.name}(value)')} }}\n")
+        for b in self.ancestors(d):
+            if b in self.families:
+                out.append(f"fn cj_to_{b}(self) -> {self.families[b]} "
+                           f"{{ {arms(lambda x: f'{self.families[b]}::{ident(x.name)}(o)', 'self')} }}\n")
+        if d.exc:
+            out.append(f"fn cj_thrown(self) -> cj::Thrown {{ {arms(lambda x: 'cj::Thrown::of(o)', 'self')} }}\n")
+            tests = "".join(f"if let Some(o) = e.0.object().downcast_ref::<{ident(x.name)}>() "
+                            f"{{ return Some({name}::{ident(x.name)}(o.clone())); }}\n" for x in vs)
+            out.append(f"fn cj_caught(e: &cj::Thrown) -> Option<Self> {{\n{tests}None\n}}\n")
+        cases = "".join(f"{ident(x.name)}({ident(x.name)}),\n" for x in vs)
+        out = [f"#[derive(Clone)]\npub enum {name} {{\n{cases}}}\nimpl {name} {{\n{''.join(out)}}}\n"]
+        for s in self.all_ifaces(d):
+            out.append(self.implement(d, s, "", name, arms(lambda x: "o")))
+        return "\n".join(out)
+
+    def adapt(self, call, ty, want, n):
+        """The body of a method that only calls another, whose result may be of a subclass."""
+        return call if ty == want else f"{{ {self.returned(self.coerce(self.may(call), ty, want, n))} }}"
+
+    def below(self, a, b):
+        """Whether any value of a type is also of another."""
+        if a == b or b[0] in self.kinds(a[0]):
+            return True
+        d = self.decl_of(a)
+        return bool(d and d.kind == "class" and b[0] in self.ancestors(d)) or b in map(self.freeze, self.supers(a))
+
+    def cast(self, v, t, w, n):
+        """A test of whether a value is of a type: True, False, or an expression for it as an Option of the type."""
+        t = self.freeze(t)
+        if isinstance(t, TV):
+            self.err(n, "the type of a tested value is not known")
+        def open_(x):
+            return isinstance(x, TV) or x[0] in self.tps or any(map(open_, x[1:]))
+        if t != w and (open_(t) or open_(w)):
+            self.err(n, "a type test that depends on a type parameter is not supported")
+        if self.below(t, w):
+            return True
+        if t[0] in EXC:
+            if w[0] in EXC:
+                return f'(if {v}.is("{w[0]}") {{ Some({v}.clone()) }} else {{ None }})'
+            if not self.kinds(w[0]):
+                self.err(n, f"testing an exception for {self.show(w)} is not supported")
+            return f"{self.families[w[0]]}::cj_caught(&{v})" if w[0] in self.families else \
+                f"{v}.0.object().downcast_ref::<{self.rust(w)}>().cloned()"
+        if t[0] in self.families:
+            xs = [x for x in self.variants(t[0]) if self.below((x.name,), w)]
+            if not xs:
+                return False
+            arms = "".join(f"{self.families[t[0]]}::{ident(x.name)}(o) => Some({self.lift('o.clone()', (x.name,), w)}), "
+                           for x in xs)
+            return f"(match &{v} {{ {arms}{'' if len(xs) == len(self.variants(t[0])) else '_ => None '}}})"
+        if self.is_interface(t):
+            xs = [(k,) for k in self.ext_supers]
+            for d in self.types.values():
+                if d.kind == "interface" or "abstract" in d.mods or d.name in self.prelude:
+                    continue
+                if not d.tparams:
+                    xs.append((d.name,))
+                elif any(s[0] == t[0] for s in self.supers((d.name, *((p,) for p in d.tparams)))):
+                    if w[0] == d.name:
+                        xs.append(w)
+                    elif self.is_interface(w):
+                        self.err(n, f"this test may depend on the type argument of a {d.name}, which is not supported")
+            code = ""
+            for x in xs:
+                if self.below(x, t) and self.below(x, w):
+                    rust = ident(x[0]) if x[0] in self.families else self.rust(x)
+                    code += f"if let Some(o) = object.downcast_ref::<{rust}>() {{ Some({self.lift('o.clone()', x, w)}) }} else "
+            return f"{{ let object = {v}.cj_object_{t[0]}(); {code}{{ None }} }}" if code else False
+        if t[0] == w[0]:
+            self.err(n, f"testing a {self.show(t)} for {self.show(w)} is not supported")
+        return False
 
     def kinds(self, name):
         """The class of an exception and those above it, or [] for any other type."""
@@ -491,8 +649,7 @@ class Gen:
             names.append(t[0])
         # The type of the variable is the nearest class above all that are listed.
         common = next(k for k in self.kinds(names[0]) if all(k in self.kinds(x) for x in names))
-        exact = common not in EXC and len(names) == 1 and \
-            not any(common in self.kinds(x)[1:] for x in self.types)
+        family = self.families.get(common)
         if "Exception" in names:
             code, count = "", 0
         else:
@@ -500,9 +657,12 @@ class Gen:
         if c.name == "_":
             return code, count
         r = self.rust_local(c.name)
-        ty = (common,) if common in EXC or exact else CAUGHT
-        self.declare(c.name, Sym("local", c.name, r, ty, node=c))
-        if exact:
+        self.declare(c.name, Sym("local", c.name, r, (common,), node=c))
+        if family and common not in names:
+            return f"{code}let {r} = {family}::cj_caught(&{thrown}).unwrap();\n", count
+        if family:
+            return f"if let Some({r}) = {family}::cj_caught(&{thrown}) {{\n", 1
+        if common not in EXC:
             found = self.fresh("found")
             return (f"if let Some({found}) = {thrown}.0.object().downcast_ref::<{ident(common)}>() {{\n"
                     f"let {r} = {found}.clone();\n"), 1
@@ -600,19 +760,20 @@ class Gen:
         self.types, self.funcs, self.exts, self.ext_supers, self.ctors = {}, {}, {}, {}, {}
         self.scopes, self.fns, self.marks, self.counter = [{}], [], [], 0
         self.tps, self.labels, self.reserved, self.inferring = {}, [], set(), set()
-        self.rets = {}
+        self.rets, self.families, self.super_uses = {}, {}, {}
         top, out, globals_ = self.scopes[0], [], []
         for d in self.decls:
             if d.k == "type" and d.kind != "extend":
                 if d.name in self.types and d.name not in self.prelude:
                     self.err(d, f"{d.name} is declared twice")
-                if d.name in PRIM or d.name in CONT or d.name in EXC or d.name == CAUGHT[0]:
+                if d.name in PRIM or d.name in CONT or d.name in EXC:
                     self.err(d, f"{d.name} hides a built-in type, which is not supported")
                 self.types[d.name] = d
-                d.base = None
-        for d in self.decls:
-            if d.k == "type":
-                self.prepare(d)
+                d.base, d.state = None, ""
+        # Extensions come first, so that subclasses get their members too.
+        for d in sorted((d for d in self.decls if d.k == "type"), key=lambda d: d.kind != "extend"):
+            self.prepare(d)
+        self.find_families()
         for d in self.decls:
             if d.k == "func":
                 self.funcs.setdefault(d.name, []).append(d)
@@ -682,6 +843,12 @@ class Gen:
 
     # ---- Types of the program
     def prepare(self, d):
+        if d.kind != "extend":
+            if d.state == "open":
+                self.err(d, f"{d.name} inherits itself")
+            if d.state:
+                return
+            d.state = "open"
         d.statics, d.static_syms = [], {}
         if d.kind == "extend":
             t = d.target
@@ -694,8 +861,6 @@ class Gen:
                     o.extra.append(d)
                     o.members = o.members + d.members
                     o.supers = o.supers + d.supers
-                    if hasattr(o, "fields"):
-                        self.prepare(o)
                 return
             if t[0] not in PRIM or t[1:]:
                 self.err(d, f"extending {t[0]} is not supported")
@@ -728,7 +893,7 @@ class Gen:
                     self.err(d, f"{d.name} cannot inherit {s[0]}")
                 if s[1:] or o.tparams:
                     self.err(d, "inheriting a generic class is not supported")
-                if "open" not in o.mods and "abstract" not in o.mods:
+                if not {"open", "abstract", "sealed"} & set(o.mods):
                     self.err(d, f"class {s[0]} is not open")
                 d.base = s
             elif s[0] == "Object":
@@ -737,8 +902,9 @@ class Gen:
                 self.err(d, f"interface {s[0]} is not supported or not declared")
             else:
                 ifaces.append(s)
-        if "abstract" in d.mods or "sealed" in d.mods:
-            self.err(d, "abstract and sealed types are not supported")
+        abstract = "abstract" in d.mods
+        if abstract and d.tparams:
+            self.err(d, "a generic abstract class is not supported")
         d.ifaces = ifaces
         for c in d.ctors:
             self.ctors.setdefault(c.name, [])
@@ -750,8 +916,7 @@ class Gen:
         inherited, members = [], list(d.members)
         if d.base:
             b = self.types[d.base[0]]
-            if not hasattr(b, "fields"):
-                self.prepare(b)
+            self.prepare(b)
             d.fields = list(b.fields)
             d.exc = d.exc or b.exc
             inherited = [m for fs in b.methods.values() for m in fs] + list(b.props.values())
@@ -759,10 +924,16 @@ class Gen:
         for s in self.all_ifaces(d):
             o = self.types.get(s[0])
             if o and o is not d:
-                inherited += [m for m in o.members if m.k in ("func", "prop") and
-                              (m.body if m.k == "func" else m.get) is not None and not s[1:]]
+                for m in o.members:
+                    if m.k in ("func", "prop") and not s[1:] and \
+                            (abstract or (m.body if m.k == "func" else m.get) is not None):
+                        m = self.copy_member(m, d)
+                        m.origin, m.default = d, True
+                        inherited.append(m)
+        # A body wins over a mere declaration.
+        inherited.sort(key=lambda m: (m.body if m.k == "func" else m.get) is None)
         for m in members:
-            m.owner = d
+            m.owner = m.origin = d
             static = "static" in m.mods
             if d.exc and (m.k == "var" and getattr(m.pat, "name", "") == "message" or m.k == "func" and
                           m.name == "init" and any(p.field and p.name == "message" for p in m.params)):
@@ -800,12 +971,21 @@ class Gen:
         if d.fields and d.kind not in ("class", "struct"):
             self.err(d, f"a {d.kind} cannot have fields")
         for m in inherited:
-            if m.k == "prop":
-                if m.name not in d.props:
-                    d.props[m.name] = self.copy_member(m, d)
-            elif not any(len(f.params) == len(m.params) and [p.ty for p in f.params] == [p.ty for p in m.params]
-                         for f in d.methods.get(m.name, [])):
+            mine = d.props.get(m.name) if m.k == "prop" else \
+                next((f for f in d.methods.get(m.name, []) if self.method_key(f) == self.method_key(m)), None)
+            if mine is None:
                 self.add_method(d, self.copy_member(m, d))
+            elif mine.origin is d and m.origin is not d and m.origin.name != "CjException":
+                if "private" in m.mods:
+                    self.err(mine, f"{m.name} has the name of a private member of {m.origin.name}, which is not supported")
+                if (m.body if m.k == "func" else m.get) is not None and not hasattr(m, "default") and \
+                        not {"open", "override"} & set(m.mods):
+                    self.err(mine, f"{m.name} of {m.origin.name} is not open, so it cannot be overridden")
+        if d.kind != "interface" and not abstract:
+            for m in [m for fs in d.methods.values() for m in fs] + list(d.props.values()):
+                if (m.body if m.k == "func" else m.get) is None:
+                    self.err(d if m.origin is not d else m, f"{d.name} lacks a body of {m.name}"
+                             + (f" of {m.origin.name}" if m.origin is not d else ""))
         for f in d.fields:
             if f.ty is None and f.init is None:
                 self.err(f, f"field {f.name} needs a type")
@@ -816,6 +996,7 @@ class Gen:
         d.static_funcs = by_name
         for name, fs in [*d.methods.items(), *by_name.items()]:
             self.name_overloads(fs, self.method_name(name))
+        d.state = "done"
 
     def method_name(self, name):
         return f"op_{OPNAMES[name]}" if name in OPNAMES else ident(name)
@@ -847,8 +1028,7 @@ class Gen:
                 out.append(s)
             o = self.types.get(s[0])
             if o:
-                if not hasattr(o, "ifaces"):
-                    self.prepare(o)
+                self.prepare(o)
                 out += [x for x in self.all_ifaces(o) if x not in out]
         return out
 
@@ -916,19 +1096,32 @@ class Gen:
                 for i, f in enumerate(inits):
                     f.rust = f"new_{i}" if i else "new"
                     impl.append(self.constructor(d, f, name, me))
-            for fs in d.methods.values():
-                for f in fs:
-                    impl.append(self.method(f, me, d.kind))
-            for p in d.props.values():
-                impl += self.property(p, me, d.kind)
+            # The methods of an abstract class run only as the copies that its subclasses have.
+            abstract = "abstract" in d.mods
+            if not abstract:
+                for fs in d.methods.values():
+                    for f in fs:
+                        impl.append(self.method(f, me, d.kind))
+                for p in d.props.values():
+                    impl += self.property(p, me, d.kind)
+                # Versions from above that `super` asks for, which may ask for more.
+                uses, done = self.super_uses.setdefault(d.name, {}), set()
+                while todo := [k for k in uses if k not in done]:
+                    for k in todo:
+                        done.add(k)
+                        m = uses[k]
+                        impl += [self.method(m, me, d.kind)] if m.k == "func" else self.property(m, me, d.kind)
             for m in d.statics:
                 if m.k == "func":
                     impl.append(self.function(m, m.rust))
             if impl:
                 out.append(f"impl{g} {name}{args} {{\n{''.join(impl)}}}\n")
-            for s in self.all_ifaces(d):
-                out.append(self.implement(d, s, g, name + args))
-            if d.exc:
+            if d.name in self.families:
+                out.append(self.family(d))
+            else:
+                for s in self.all_ifaces(d):
+                    out.append(self.implement(d, s, g, name + args))
+            if d.exc and not abstract:
                 text = next(f.rust for f in d.methods["toString"] if not f.params)
                 out.append(f"impl cj::Throwable for {name} {{\n"
                            f"fn kinds(&self) -> &'static [&'static str] {{ {self.kind_list(d.name)} }}\n"
@@ -970,11 +1163,12 @@ class Gen:
         sup = ": " + sup[3:] if sup else ""
         if d.statics:
             self.err(d, "static members of an interface are not supported")
-        return (f"pub trait {name}{g}{sup} {{\n{''.join(ms)}fn boxed_{d.name}(&self) -> Box<dyn {name}{args}>;\n}}\n"
+        return (f"pub trait {name}{g}{sup} {{\n{''.join(ms)}fn boxed_{d.name}(&self) -> Box<dyn {name}{args}>;\n"
+                f"fn cj_object_{d.name}(&self) -> &dyn std::any::Any;\n}}\n"
                 f"impl{g} Clone for Box<dyn {name}{args}> {{\n"
                 f"fn clone(&self) -> Self {{ (**self).boxed_{d.name}() }}\n}}\n")
 
-    def implement(self, d, s, g, me):
+    def implement(self, d, s, g, me, exact="self"):
         """An impl of one interface, which forwards to the type's own methods."""
         if s[0] in BOUNDS:
             if s[0] != "ToString":
@@ -996,15 +1190,16 @@ class Gen:
                 if not mine:
                     self.err(d, f"{d.name} lacks {f.name}() of {s[0]}")
                 x = mine[0]
-                if self.ret_of(x) != ret:
+                if self.ret_of(x) != ret and not self.fits(self.ret_of(x), ret):
                     self.err(x, f"{f.name}() must return {self.show(ret)}")
                 mut = "mut" in f.mods
                 if self.mutates(x) and not mut:
                     self.err(x, f"{f.name}() is not mut in {s[0]}")
                 ps = [f"a{i}: {self.rust(t)}" for i, t in enumerate(want)]
                 arrow = self.arrow(ret)
+                call = f"{path}::{x.rust}({', '.join(['self', *(f'a{i}' for i in range(len(ps)))])})"
                 ms.append(f"fn {f.rust}({', '.join(['&mut self' if mut else '&self', *ps])}){arrow} "
-                          f"{{ {path}::{x.rust}({', '.join(['self', *(f'a{i}' for i in range(len(ps)))])}) }}\n")
+                          f"{{ {self.adapt(call, self.ret_of(x), ret, x)} }}\n")
         for p in o.props.values():
             if p.name not in d.props:
                 self.err(d, f"{d.name} lacks property {p.name} of {s[0]}")
@@ -1013,7 +1208,8 @@ class Gen:
             if "mut" in p.mods:
                 ms.append(f"fn set_{p.name}(&mut self, value: {t}){self.arrow(UNIT)} {{ {path}::set_{p.name}(self, value) }}\n")
         tr = self.rust(s)[8:-1]
-        ms.append(f"fn boxed_{s[0]}(&self) -> Box<dyn {tr}> {{ Box::new(self.clone()) }}\n")
+        ms.append(f"fn boxed_{s[0]}(&self) -> Box<dyn {tr}> {{ Box::new(self.clone()) }}\n"
+                  f"fn cj_object_{s[0]}(&self) -> &dyn std::any::Any {{ {exact} }}\n")
         return f"impl{g} {tr} for {me} {{\n{''.join(ms)}}}\n"
 
     def check_type_in(self, t, n, d):
@@ -1059,7 +1255,8 @@ class Gen:
                     ps = [self.rust_local(p.name) for p in f.params]
                     ms.append(f"fn {f.rust}{self.signature(f, 'interface', 'mut' in f.mods)} "
                               f"{{ {name}::{x[0].rust}({', '.join(['self', *ps])}) }}\n")
-            ms.append(f"fn boxed_{s[0]}(&self) -> {self.rust(s)} {{ Box::new(self.clone()) }}\n")
+            ms.append(f"fn boxed_{s[0]}(&self) -> {self.rust(s)} {{ Box::new(self.clone()) }}\n"
+                      f"fn cj_object_{s[0]}(&self) -> &dyn std::any::Any {{ self }}\n")
             out += f"impl {ident(s[0])} for {self.rust(t)} {{\n{''.join(ms)}}}\n"
         return out
 
@@ -1115,6 +1312,7 @@ class Gen:
         t, kind = self.self_of(f)
         depth = (self.fns[-1].depth if self.fns else 0) + 1
         fn = Fn(ret, depth, t, kind)
+        fn.origin = getattr(f, "origin", None)
         if f.owner and "static" in f.mods:
             fn.static_of = f.owner
         fn.mutable_self = kind == "struct" and "mut" in f.mods
@@ -1160,12 +1358,12 @@ class Gen:
             self.err(p, f"property {p.name} has no get()")
         ty, mods = self.check_type(p.ty, p), p.mods
         get = N("func", p.line, name=p.name, params=[], ret=ty, body=p.get, mods=mods - {"mut"}, owner=p.owner,
-                tparams=[], bounds={})
-        out = [f"fn get_{p.name}(&self) -> {self.res(self.rust(ty))} {{\n{self.body(get, ty)}}}\n"]
+                origin=p.origin, tparams=[], bounds={})
+        out = [f"fn {getattr(p, 'rust', f'get_{p.name}')}(&self) -> {self.res(self.rust(ty))} {{\n{self.body(get, ty)}}}\n"]
         if p.set:
             q = N("param", p.line, name=p.set[0], ty=ty, named=False, default=None, field=None)
             f = N("func", p.line, name=p.name, params=[q], ret=UNIT, body=p.set[1], mods=mods, owner=p.owner,
-                  tparams=[], bounds={})
+                  origin=p.origin, tparams=[], bounds={})
             me = "&mut self" if kind == "struct" else "&self"
             out.append(f"fn set_{p.name}({me}, {self.rust_local(q.name)}: {self.rust(ty)}){self.arrow(UNIT)} {{\n"
                        f"{self.body(f, UNIT)}}}\n")
@@ -1312,8 +1510,12 @@ class Gen:
             good.sort(key=lambda g: g[0])
             if not good:
                 self.err(call, f"no {name}() takes these arguments")
-            if len(good) > 1 and good[0][0] == good[1][0] and good[0][1] is not good[1][1]:
+            # Among those that fit equally, the one whose every parameter also fits the others.
+            ties = [f for k, f, _ in good if k == good[0][0]]
+            best = [f for f in ties if all(f is g or self.narrower(f, g) for g in ties)]
+            if len(best) != 1:
                 self.err(call, f"the call of {name}() is ambiguous")
+            good = [g for g in good if g[1] is best[0]]
             options = [good[0][1:]]
         f, args = options[0]
         for p in f.tparams:
@@ -1324,6 +1526,11 @@ class Gen:
             for p, t in zip(f.tparams, call.targs):
                 self.unify(m[p], self.check_type(t, call))
         return f, [self.value(e, subst(self.param_type(f, p), m)) for p, e in zip(f.params, args)]
+
+    def narrower(self, f, g):
+        m = {p: TV() for p in g.tparams}
+        return len(f.params) == len(g.params) and all(
+            self.fits(self.param_type(f, p), subst(self.param_type(g, q), m)) for p, q in zip(f.params, g.params))
 
     def param_type(self, f, p):
         keep = dict(self.tps)
@@ -1373,7 +1580,7 @@ class Gen:
             if member is not None:
                 return self.call_method(n, member, f.name, want)
             owner = self.static_owner()
-            if owner and f.name in owner.static_funcs:
+            if owner and self.with_static(owner, "static_funcs", f.name):
                 return self.call_static(n, owner, f.name)
             if f.name in self.types and self.types[f.name].kind in ("class", "struct"):
                 d = self.types[f.name]
@@ -1385,7 +1592,9 @@ class Gen:
                 if w and not isinstance(w, TV) and w[0] == f.name:
                     self.unify(ty, w)
                 n.targs = ()
-                return self.construct(d, n, ty), ty
+                if "abstract" in d.mods:
+                    self.err(n, f"{f.name} is abstract, so it has no objects of its own")
+                return self.lift(self.construct(d, n, ty), ty, ty), ty
             return self.builtin(n, f.name, want)
         if f.k == "member":
             n.targs = n.targs or f.targs
@@ -1416,12 +1625,42 @@ class Gen:
         return self.may(f"({code})({', '.join(args)})"), ty[1]
 
     def call_static(self, n, d, name):
-        if name not in d.static_funcs:
+        o = self.with_static(d, "static_funcs", name)
+        if not o:
             self.err(n, f"{d.name} has no static function {name}")
+        d = o
         m = {p: TV() for p in d.tparams}
         f, args = self.pick(d.static_funcs[name], n, m, name)
         turbo = f"::<{', '.join(self.rust(m[p]) for p in d.tparams)}>" if d.tparams else ""
         return self.may(f"{ident(d.name)}{turbo}::{f.rust}({', '.join(args)})"), self.result(f, m)
+
+    def with_static(self, d, table, name):
+        """The class that declares a static member which a class has, perhaps one above it."""
+        while d:
+            if name in getattr(d, table, ()):
+                return d
+            d = getattr(d, "base", None) and self.types[d.base[0]]
+
+    def super_class(self, n):
+        """The class above the one whose method this is, and the exact class that runs it."""
+        f = next((f for f in reversed(self.fns) if f.self_ty), None)
+        d = f and self.self_decl(f)
+        if not d or not d.base:
+            self.err(n, "super is used outside a subclass")
+        if f.self_kind == "init":
+            self.err(n, "super.member in init is not supported")
+        return self.types[d.base[0]], self.types[f.self_ty[0]]
+
+    def super_use(self, n, base, exact, m):
+        """The name of a copy of a member from above, in the class that runs it."""
+        if (m.body if m.k == "func" else m.get) is None:
+            self.err(n, f"{m.name} of {base.name} is abstract")
+        c = self.copy_member(m, exact)
+        c.rust = f"super_{base.name}_{m.rust if m.k == 'func' else 'get_' + m.name}"
+        if m.k == "prop":
+            c.set = None
+        self.super_uses.setdefault(exact.name, {}).setdefault(c.rust, c)
+        return c.rust
 
     def methods_of(self, t, name):
         """The methods of a name, with what their type parameters stand for."""
@@ -1444,24 +1683,35 @@ class Gen:
 
     def call_method(self, n, obj, name, want):
         fn = self.fns[-1] if self.fns else None
+        above = None
         if obj.k == "super":
-            self.err(n, "super.method() is not supported")
+            above, exact = self.super_class(obj)
+            obj = N("this", obj.line)
         if obj.k == "this" and fn.self_kind == "init":
             self.err(n, "calling a method on `this` in init is not supported")
         recv, ty, place = self.receiver(obj)
         ty = prune(ty)
         if isinstance(ty, TV):
             self.err(n, f"the type of the receiver of {name} is not known")
-        fs, m, d = self.methods_of(ty, name)
+        fs, m, d = self.methods_of((above.name,) if above else ty, name)
+        if above and not fs:
+            self.err(n, f"{above.name} has no method {name}")
         if fs:
             m = dict(m)
             f, args = self.pick(fs, n, m, name)
             ret = self.result(f, m)
             turbo = "::<" + ", ".join(self.rust(m[p]) for p in f.tparams) + ">" if f.tparams else ""
-            call = f"{f.rust}{turbo}({', '.join(args)})"
+            x = f
+            if above:
+                call = f"{self.super_use(n, above, exact, f)}{turbo}({', '.join(args)})"
+            else:
+                # `this` is a handle of its exact class, which may have its own version, under another name.
+                x = self.version(self.decl_of(self.exact_this()), f) if obj.k == "this" and d and d.kind == "class" else f
+                call = f"{x.rust}{turbo}({', '.join(args)})"
             if self.mutates(f) or ("mut" in f.mods and d and d.kind == "interface"):
                 return self.on_place(obj, recv, ty, lambda r: f"{r}.{call}", ret, n), ret
-            return self.may(f"{recv}.{call}"), ret
+            code = self.may(f"{recv}.{call}")
+            return code if x is f else self.coerce(code, subst(self.version_result(x, f), m), ret, n), ret
         d = self.decl_of(ty)
         field = d and d.kind in ("class", "struct") and any(x.name == name for x in d.fields)
         if field:
@@ -1690,7 +1940,7 @@ class Gen:
             return all(self.can_show(a) for a in t[1:])
         if t[0] in PRIM:
             return t[0] != "Range"
-        if t[0] in EXC or t == CAUGHT:
+        if t[0] in EXC:
             return True
         return any(s[0] == "ToString" for s in self.supers(t))
 
@@ -1699,7 +1949,7 @@ class Gen:
         f = next((f for f in reversed(self.fns) if f.self_ty), None)
         if not f:
             return None
-        d = self.decl_of(f.self_ty)
+        d = self.self_decl(f)
         if d and ((d.kind in ("class", "struct") and any(x.name == n.name for x in d.fields)) or
                   n.name in d.methods or n.name in d.props):
             return N("this", n.line)
@@ -1712,7 +1962,14 @@ class Gen:
             if getattr(f, "static_of", None):
                 return f.static_of
             if f.self_ty:
-                return self.decl_of(f.self_ty)
+                return self.self_decl(f)
+
+    def self_decl(self, f):
+        """The type whose members a method sees: where it is declared, not the subclass that has a copy."""
+        return f.origin if f.origin and f.origin.kind != "extend" else self.decl_of(f.self_ty)
+
+    def exact_this(self):
+        return next(f for f in reversed(self.fns) if f.self_ty).self_ty
 
     def this(self, n):
         f = next((f for f in reversed(self.fns) if f.self_ty), None)
@@ -1727,8 +1984,12 @@ class Gen:
             for g in self.fns:
                 if g.depth > f.depth:
                     g.captures["this"] = sym
-            return "this", f.self_ty
-        return "self", f.self_ty
+            return "this", self.this_type(f)
+        return "self", self.this_type(f)
+
+    def this_type(self, f):
+        d = self.self_decl(f)
+        return f.self_ty if not d or d.name == f.self_ty[0] else (d.name,)
 
     def init_field(self, name):
         f = self.fns[-1] if self.fns else None
@@ -1814,7 +2075,7 @@ class Gen:
             if own:
                 return self.store(N("member", e.line, e=own, name=e.name), code, ty)
             owner = self.static_owner()
-            if owner and e.name in owner.static_syms:
+            if owner and self.with_static(owner, "static_syms", e.name):
                 return self.store_static(e, owner, e.name, code)
             self.err(e, f"{e.name} is not declared")
         if e.k == "member":
@@ -1825,7 +2086,7 @@ class Gen:
             recv, t, _ = self.receiver(e.e)
             d = self.decl_of(t)
             if d and e.name in d.props:
-                if not d.props[e.name].set and d.kind != "interface":
+                if not d.props[e.name].set and "mut" not in d.props[e.name].mods and d.kind != "interface":
                     self.err(e, f"property {e.name} has no set()")
                 if d.kind == "class":
                     return self.may(f"{recv}.set_{e.name}({code})") + ";"
@@ -1872,7 +2133,8 @@ class Gen:
         return f"{field.rust} = {code};"
 
     def store_static(self, e, d, name, code):
-        s = d.static_syms.get(name)
+        o = self.with_static(d, "static_syms", name)
+        s = o and o.static_syms[name]
         if not s or not s.mut:
             self.err(e, f"{d.name}.{name} cannot be assigned")
         return f"cj::global_set(&{s.rust}, {code});"
@@ -2012,7 +2274,11 @@ class Gen:
 
     def x_this(self, n, want):
         code, ty = self.this(n)
-        return f"{code}.clone()", ty
+        code = f"{code}.clone()"
+        return self.lift(code, self.exact_this(), ty) if ty[0] in self.families else code, ty
+
+    def x_super(self, n, want):
+        self.err(n, "super is only for its members")
 
     def x_name(self, n, want):
         s = self.lookup(n.name)
@@ -2028,8 +2294,9 @@ class Gen:
         if own:
             return self.expr(N("member", n.line, e=own, name=n.name, targs=()), want)
         owner = self.static_owner()
-        if owner and n.name in owner.static_syms:
-            return self.read_symbol(owner.static_syms[n.name], n)
+        o = self.with_static(owner, "static_syms", n.name)
+        if o:
+            return self.read_symbol(o.static_syms[n.name], n)
         if n.name == "None":
             w = prune(want) if want else None
             ty = w if w and not isinstance(w, TV) and w[0] == "Option" else ("Option", TV())
@@ -2046,14 +2313,23 @@ class Gen:
                 return f"None::<{self.rust(t[1])}>", t
             if d and d.kind == "enum" and any(c.name == n.name for c in d.ctors):
                 return self.make_enum(n, d, n.name, [], want, n.e.targs)
-            if d and n.name in d.static_syms:
-                return self.read_symbol(d.static_syms[n.name], n)
+            o = self.with_static(d, "static_syms", n.name)
+            if o:
+                return self.read_symbol(o.static_syms[n.name], n)
             if n.e.name == "Thread" and n.name == "currentThread" and "Thread" in self.libs:
                 return "cj::CjThread::current()", ("Thread",)
             if n.e.name == "Duration" and n.name in TIMES and "Duration" in self.libs:
                 return f"cj::CjDuration({TIMES[n.name]})", DURATION
             if n.e.name in INTS and n.name in ("Max", "Min"):
                 return f"{PRIM[n.e.name]}::{n.name.upper()}", (n.e.name,)
+        if n.e.k == "super":
+            base, exact = self.super_class(n)
+            if n.name in base.props:
+                p = base.props[n.name]
+                return self.may(f"{self.this(n)[0]}.{self.super_use(n, base, exact, p)}()"), self.check_type(p.ty, p)
+            if not any(f.name == n.name for f in base.fields):
+                self.err(n, f"{base.name} has no member {n.name}")
+            n = N("member", n.line, e=N("this", n.line), name=n.name, targs=())
         if n.e.k == "this" and self.init_field(n.name):
             f = self.init_field(n.name)
             return self.copy(f.rust, f.ty), f.ty
@@ -2081,7 +2357,7 @@ class Gen:
             o = self.types.get(s[0])
             if o and n.name in o.props:
                 return self.may(f"{recv}.get_{n.name}()"), subst(o.props[n.name].ty, dict(zip(o.tparams, s[1:])))
-        if n.name == "message" and (t[0] in EXC or t == CAUGHT):
+        if n.name == "message" and (t[0] in EXC):
             return self.may(f"{recv}.message()"), STR
         key = (t[0], n.name)
         if key in MEMBERS and MEMBERS[key][0] is None:
@@ -2226,12 +2502,22 @@ class Gen:
 
     def x_is(self, n, want):
         code, ty = self.expr(n.e)
-        t, w = prune(ty), self.check_type(n.ty, n)
-        if (t[0] in EXC or t == CAUGHT) and self.kinds(w[0]):
-            return f'{code}.is("{w[0]}")', BOOL
-        if self.is_interface(t) or self.decl_of(t) and self.decl_of(t).kind == "class" and t != w:
-            self.err(n, "a type test that depends on the run is not supported")
-        return f"{{ let _ = {code}; {str(t == w).lower()} }}", BOOL
+        v = self.fresh("tested")
+        found = self.cast(v, prune(ty), self.check_type(n.ty, n), n)
+        if isinstance(found, bool):
+            return f"{{ let _ = {code}; {str(found).lower()} }}", BOOL
+        return f"{{ let {v} = {code}; {found}.is_some() }}", BOOL
+
+    def x_as(self, n, want):
+        code, ty = self.expr(n.e)
+        v, w = self.fresh("tested"), self.check_type(n.ty, n)
+        return f"{{ let {v} = {code}; {self.casted(v, ty, w, n)} }}", ("Option", w)
+
+    def casted(self, v, ty, w, n):
+        found = self.cast(v, prune(ty), w, n)
+        if found is True:
+            return f"Some({self.coerce(self.copy(v, ty), ty, w, n)})"
+        return found or f"None::<{self.rust(w)}>"
 
     def x_lambda(self, n, want):
         w = prune(want) if want else None
@@ -2311,9 +2597,9 @@ class Gen:
         if self.catches:
             code, ty = self.expr(e)
             t = prune(ty)
-            if t != CAUGHT and (isinstance(t, TV) or not self.kinds(t[0])):
+            if isinstance(t, TV) or not self.kinds(t[0]):
                 self.err(n, f"{self.show(t)} is not an exception")
-            return self.throw_to(code if t[0] in EXC or t == CAUGHT else f"cj::Thrown::of({code})"), NEVER
+            return self.throw_to(self.thrown(code, t)), NEVER
         if e.k == "call" and e.f.k == "name" and e.f.name in EXC:
             msg = self.value(e.args[0][1], STR) if e.args else "String::new()"
             name = "" if e.f.name == "Exception" else e.f.name + ": "
@@ -2411,7 +2697,9 @@ class Gen:
         if p.k == "ptype":
             w = self.check_type(p.ty, p)
             if w != t:
-                self.err(p, "a type pattern that depends on the run is not supported")
+                v = self.fresh("cast")
+                o, k = self.pattern(N("pvar" if p.name else "pwild", p.line, name=p.name), v, w)
+                return f"if let Some({v if p.name else '_'}) = {self.casted(place, ty, w, p)} {{\n{o}", k + 1
             return self.pattern(N("pvar" if p.name else "pwild", p.line, name=p.name), place, ty)
         if p.k == "ptuple":
             if t[0] != "tuple" or len(t) - 1 != len(p.ps):
@@ -2462,6 +2750,8 @@ class Gen:
                     self.err(p, "a pattern cannot interpolate")
                 return f"{place}.as_str() == {self.rust_str(p.e.v[0])}"
             return f"{place} == {self.value(p.e, t)}"
+        if p.k == "ptype" and not p.name:
+            return f"{self.casted(place, t, self.check_type(p.ty, p), p)}.is_some()"
         if p.k == "pvar" and (p.name == "None" and t[0] == "Option" or self.enum_ctor(t, p.name, 0)):
             p = N("pctor", p.line, owner=None, name=p.name, ps=[])
         if p.k == "pctor":
