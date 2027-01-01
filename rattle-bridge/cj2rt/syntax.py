@@ -746,7 +746,19 @@ class Parser:
             return self.try_(line)
         if t.k == "id" and t.v in ("perform", "resume") and self.t[self.i + 1].k == "id" and not self.t[self.i + 1].nl:
             self.err("effect handlers are not supported")
-        if t.k == "kw" and t.v in ("spawn", "synchronized", "quote", "unsafe"):
+        if self.opt("spawn"):
+            if not self.at("{"):
+                self.err("spawn with a thread context is not supported")
+            lam = self.attempt(self.lambda_)
+            if lam and lam.params:
+                self.err("the lambda of spawn takes no parameters")
+            return N("spawn", line, body=lam.body if lam else self.block())
+        if self.opt("synchronized"):
+            self.eat("(")
+            e = self.expr()
+            self.eat(")")
+            return N("synchronized", line, e=e, body=self.block())
+        if t.k == "kw" and t.v in ( "quote", "unsafe"):
             self.err(f"'{t.v}' is not supported yet")
         if t.k == "id" or t.v in SOFT:
             e = N("name", line, name=self.ident(), targs=())

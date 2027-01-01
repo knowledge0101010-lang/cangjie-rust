@@ -29,20 +29,25 @@ python3 -m cj2rt ../lessons/intermediate/03-Enums/script.cj -o out/enums
 | 한글 등 ASCII 밖의 이름 | `이름` → `_uc774_ub984` (Rattle의 이름은 ASCII만 허용) |
 | `throw`, 정수 넘침, 범위 밖 색인 | 예외를 잡는 프로그램에서는 `Err(cj::Thrown)`, 그 밖에는 패닉 |
 | `try`/`catch`/`finally` | 이름표 붙은 블록. `finally`는 `return`, `break`, `continue`로 나갈 때도 실행 |
+| `spawn`, `Future` | `std::thread::spawn`. 스레드의 예외는 `get()`에서 다시 던져짐 |
+| `synchronized(m)` | `lock()` 뒤에 `finally`로 `unlock()` |
+| `Mutex`, `Monitor`, `Condition`, `Atomic..`, `ThreadLocal` | `threads.rt`의 타입. `Mutex`는 같은 스레드가 다시 잠글 수 있음 |
 | `try (r = ..)` | 나갈 때 `isClosed()`가 거짓이면 `close()` |
 
 Rattle에서 패닉은 프로그램을 끝내고 `catch_unwind`는 `Err`를 내지 않습니다. 그래서 예외를 잡는 프로그램에서는 모든 함수, 람다, 생성자가 `Result`를 돌려줍니다. 예외를 잡지 않는 프로그램의 번역은 더 짧은 패닉 방식을 그대로 씁니다.
 
+스레드를 쓰는 프로그램에서는 모든 공유 객체가 `Rc<RefCell<..>>` 대신 `Arc`와 잠금을 씁니다. 예외는 그 스레드만 끝내야 하므로 이때도 항상 `Result`를 씁니다. 스레드를 쓰지 않는 프로그램의 번역은 바뀌지 않습니다. 창제에서와 같이 `count++`처럼 읽고 쓰는 동작은 잠금 없이는 나뉠 수 있습니다.
+
 ## 아직 거부하는 것
 
-- `spawn`, `synchronized`: 지금의 객체 표현(`Rc`)은 스레드 사이에 넘길 수 없습니다.
+- `spawn(문맥)`, `ReadWriteLock`, `Semaphore`, `Barrier`, `Timer`, `AtomicReference`의 `compareAndSwap`, 스레드 이름, 처리되지 않은 예외의 처리기 등록
 - 효과 처리기(`perform`, `handle`, `resume`)
 - 하위 클래스가 있는 사용자 예외 클래스로 잡은 변수에서 `message`, `toString()`, `is`, 다시 던지기 외의 것 쓰기
 - `init` 안의 `try`에서 필드에 첫 값 넣기, 예외의 `message`를 가리는 필드, 스택 추적, `Error` 계열
 - 자식 객체를 부모 클래스 타입으로 쓰기, 실행 중 타입 검사, 추상 클래스, 매크로, `foreign`
 - `Float16`, `VArray`, 파일·네트워크·정규식·JSON·시간·난수 라이브러리
 
-## 공식 문서에서 확인하지 못한 예외의 세부 사항
+## 공식 문서에서 확인하지 못한 세부 사항
 
 상속 관계, `toString()`의 `이름: 메시지` 형식, `close()` 조건은 창제 1.0.0 문서를 따랐습니다. 다음은 `cjc`로 확인해야 합니다.
 
@@ -50,6 +55,10 @@ Rattle에서 패닉은 프로그램을 끝내고 `catch_unwind`는 `Err`를 내�
 - 언어가 스스로 던지는 예외의 `message`: 대부분 빈 문자열로 했습니다.
 - `getClassName()`을 재정의하지 않은 사용자 예외의 이름: 그 클래스의 이름으로 했습니다.
 - 자원이 닫히는 때: 같은 `try`의 `catch`보다 먼저로 했습니다.
+- 예외로 끝난 스레드: `get()`을 부르는지와 상관없이 표준 오류에 한 줄을 남깁니다. 형식은 `cjc`와 다릅니다.
+- `fetchAdd`, `fetchSub`의 넘침: 값이 한 바퀴 돌게 했습니다.
+- `condition()`: 잠근 스레드만 부를 수 있게 했습니다.
+- `Monitor`, `ReentrantMutex`: 1.0.0 문서의 `Mutex`, `Condition`과 같은 뜻으로 옮겼습니다.
 - `ConcurrentModificationException`의 상위 클래스: `Exception`으로 했습니다.
 
 ## 시험
@@ -59,14 +68,14 @@ python3 tests/run.py
 python3 tests/run.py /path/to/rattle
 ```
 
-`run.py`는 모든 프로그램을 예외를 잡는 방식으로도 한 번 더 번역해서, 결과가 같은지 봅니다. 두 번째 명령은 Rattle 저장소의 레퍼런스 파서도 돌립니다. 먼저 그 저장소의 `antt`에서 `cargo build --release`가 필요합니다.
+`run.py`는 모든 프로그램을 예외를 잡는 방식과 스레드를 쓰는 방식으로도 번역해서, 결과가 같은지 봅니다. 두 번째 명령은 Rattle 저장소의 레퍼런스 파서도 돌립니다. 먼저 그 저장소의 `antt`에서 `cargo build --release`가 필요합니다.
 
 | 검사 | 보이는 것 | 보이지 않는 것 |
 |---|---|---|
 | `rustc`로 빌드하고 출력 비교 | 번역된 프로그램이 기대한 대로 동작 | Rattle 컴파일러가 받아들이는지 |
 | Rattle 레퍼런스 파서 (함수 본문 포함) | Rattle 문법에 맞음 | 이름·타입·차용 검사, 증명, 매크로 인자의 문법 |
 
-**정식 `rattle` 컴파일러로는 아직 빌드하거나 증명하지 않았습니다.** 부트스트랩에 메모리 32GiB와 12코어 기준 4~6시간이 필요합니다. 공식 `cjc`와 출력을 직접 비교하지도 않았습니다. 기대 출력은 레슨의 주석에서 가져왔고, 주석이 없거나 틀린 다섯 개는 `tests/expected/`에, 새 시험은 `tests/features/`에 손으로 적었습니다.
+**정식 `rattle` 컴파일러로는 아직 빌드하거나 증명하지 않았습니다.** 부트스트랩에 메모리 32GiB와 12코어 기준 4~6시간이 필요합니다. 공식 `cjc`와 출력을 직접 비교하지도 않았습니다. 기대 출력은 레슨의 주석에서 가져왔고, 주석이 없거나 틀린 여덟 개는 `tests/expected/`에, 새 시험은 `tests/features/`에 손으로 적었습니다.
 
 정식 컴파일러에서 먼저 확인할 곳은 `impl Clone for Box<dyn I>`입니다. Rattle 저장소에서 같은 예를 찾지 못했습니다.
 

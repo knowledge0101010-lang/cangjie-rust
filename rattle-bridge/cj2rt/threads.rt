@@ -1,0 +1,384 @@
+// Sharing, in a program that starts threads: counted by `Arc`, and changed under a lock. No function of this runtime
+// takes a second lock while it holds one of these, so they can't deadlock.
+pub use std::sync::Arc as Ref;
+use std::sync::{Condvar, LazyLock, Mutex, MutexGuard};
+use std::time::Instant;
+
+pub struct Cell<T>(Mutex<T>);
+
+impl<T> Cell<T> {
+    pub fn new(value: T) -> Self {
+        Cell(Mutex::new(value))
+    }
+    pub fn borrow(&self) -> MutexGuard<'_, T> {
+        self.0.lock().unwrap()
+    }
+    pub fn borrow_mut(&self) -> MutexGuard<'_, T> {
+        self.0.lock().unwrap()
+    }
+}
+
+pub type Global<T> = LazyLock<Cell<T>>;
+
+pub fn global_get<T: Clone>(global: &'static Global<T>) -> T {
+    global.borrow().clone()
+}
+pub fn global_set<T>(global: &'static Global<T>, value: T) {
+    *global.borrow_mut() = value;
+}
+pub fn global_start<T>(global: &'static Global<T>) {
+    LazyLock::force(global);
+}
+
+/// What any object that threads share has to be.
+pub trait Sharable: Send + Sync {}
+impl<T: Send + Sync + ?Sized> Sharable for T {}
+
+const NOT_HELD: &'static [&'static str] = &["IllegalSynchronizationStateException", "Exception"];
+const TIMEOUT: &'static [&'static str] = &["TimeoutException", "Exception"];
+
+/// `Thread`.
+#[derive(Clone)]
+pub struct CjThread {
+    id: i64,
+    cancelled: Shared<bool>,
+}
+static LAST_THREAD: Mutex<i64> = Mutex::new(0);
+
+impl CjThread {
+    fn new() -> Self {
+        let mut last = LAST_THREAD.lock().unwrap();
+        *last += 1;
+        CjThread { id: *last, cancelled: shared(false) }
+    }
+    pub fn current() -> Self {
+        CURRENT.with(|t| t.borrow().clone())
+    }
+    pub fn id(&self) -> i64 {
+        self.id
+    }
+    pub fn cancelled(&self) -> bool {
+        get(&self.cancelled)
+    }
+}
+thread_local! {
+    static CURRENT: std::cell::RefCell<CjThread> = std::cell::RefCell::new(CjThread::new());
+}
+
+/// `Future<T>`.
+pub struct CjFuture<T>(Ref<FutureData<T>>);
+
+struct FutureData<T> {
+    thread: CjThread,
+    result: Mutex<Option<Res<T>>>,
+    done: Condvar,
+}
+impl<T> Clone for CjFuture<T> {
+    fn clone(&self) -> Self {
+        CjFuture(self.0.clone())
+    }
+}
+/// Starts a thread. An exception that ends it is reported, and thrown again by `get`. It doesn't end the program.
+pub fn spawn<T: Clone + Send + Sync + 'static, F: Fn() -> Res<T> + Send + Sync + ?Sized + 'static>(
+    body: Ref<F>,
+) -> CjFuture<T> {
+    let thread = CjThread::new();
+    let future = CjFuture(Ref::new(FutureData { thread, result: Mutex::new(None), done: Condvar::new() }));
+    let mine = future.clone();
+    std::thread::spawn(move || {
+        CURRENT.with(|t| *t.borrow_mut() = mine.0.thread.clone());
+        let result = body();
+        if let Err(e) = &result {
+            let text = e.0.text().unwrap_or_else(|_| "an exception whose toString() throws".to_string());
+            eprintln!("An exception has occurred in a thread: {}", text);
+        }
+        *mine.0.result.lock().unwrap() = Some(result);
+        mine.0.done.notify_all();
+    });
+    future
+}
+impl<T: Clone> CjFuture<T> {
+    pub fn thread(&self) -> CjThread {
+        self.0.thread.clone()
+    }
+    pub fn cancel(&self) {
+        set(&self.0.thread.cancelled, true);
+    }
+    pub fn get(&self) -> Res<T> {
+        let mut result = self.0.result.lock().unwrap();
+        loop {
+            if let Some(r) = &*result {
+                return r.clone();
+            }
+            result = self.0.done.wait(result).unwrap();
+        }
+    }
+    pub fn get_within(&self, limit: CjDuration) -> Res<T> {
+        if limit <= CjDuration(0) {
+            return self.get();
+        }
+        let end = Instant::now() + limit.std();
+        let mut result = self.0.result.lock().unwrap();
+        loop {
+            if let Some(r) = &*result {
+                return r.clone();
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return throw(TIMEOUT, "");
+            }
+            result = self.0.done.wait_timeout(result, left).unwrap().0;
+        }
+    }
+    pub fn try_get(&self) -> Res<Option<T>> {
+        match &*self.0.result.lock().unwrap() {
+            Some(r) => r.clone().map(Some),
+            None => Ok(None),
+        }
+    }
+}
+
+/// `Mutex`, which the thread that holds it can lock again.
+#[derive(Clone)]
+pub struct CjMutex(Ref<MutexData>);
+
+struct MutexData {
+    holder: Mutex<Holder>,
+    free: Condvar,
+}
+struct Holder {
+    /// The id of the thread, or 0.
+    thread: i64,
+    times: u64,
+}
+impl CjMutex {
+    pub fn new() -> Self {
+        CjMutex(Ref::new(MutexData { holder: Mutex::new(Holder { thread: 0, times: 0 }), free: Condvar::new() }))
+    }
+    fn take(&self, mut holder: MutexGuard<'_, Holder>, me: i64, times: u64) {
+        while holder.thread != 0 && holder.thread != me {
+            holder = self.0.free.wait(holder).unwrap();
+        }
+        holder.thread = me;
+        holder.times += times;
+    }
+    pub fn lock(&self) {
+        self.take(self.0.holder.lock().unwrap(), CjThread::current().id, 1)
+    }
+    pub fn try_lock(&self) -> bool {
+        let me = CjThread::current().id;
+        let mut holder = self.0.holder.lock().unwrap();
+        if holder.thread != 0 && holder.thread != me {
+            return false;
+        }
+        holder.thread = me;
+        holder.times += 1;
+        true
+    }
+    /// The state of the mutex, if this thread holds it.
+    fn held(&self) -> Res<MutexGuard<'_, Holder>> {
+        let holder = self.0.holder.lock().unwrap();
+        if holder.thread != CjThread::current().id {
+            return throw(NOT_HELD, "");
+        }
+        Ok(holder)
+    }
+    pub fn unlock(&self) -> Res<()> {
+        let mut holder = self.held()?;
+        holder.times -= 1;
+        if holder.times == 0 {
+            holder.thread = 0;
+            self.0.free.notify_one();
+        }
+        Ok(())
+    }
+    pub fn condition(&self) -> Res<CjCondition> {
+        self.held()?;
+        Ok(CjCondition::new(self.clone()))
+    }
+}
+
+/// `Condition`, and with a mutex of its own, `Monitor`.
+#[derive(Clone)]
+pub struct CjCondition {
+    mutex: CjMutex,
+    waiting: Ref<Waiting>,
+}
+struct Waiting {
+    /// The threads that wait, in order. It is used only under the lock of the mutex's `holder`.
+    queue: Mutex<Vec<i64>>,
+    woken: Condvar,
+}
+impl CjCondition {
+    fn new(mutex: CjMutex) -> Self {
+        CjCondition { mutex, waiting: Ref::new(Waiting { queue: Mutex::new(Vec::new()), woken: Condvar::new() }) }
+    }
+    pub fn monitor() -> Self {
+        Self::new(CjMutex::new())
+    }
+    pub fn lock(&self) {
+        self.mutex.lock()
+    }
+    pub fn try_lock(&self) -> bool {
+        self.mutex.try_lock()
+    }
+    pub fn unlock(&self) -> Res<()> {
+        self.mutex.unlock()
+    }
+    /// Gives up the mutex, waits for a notification, and takes the mutex again. Gives whether it was notified.
+    fn wait_until_end(&self, end: Option<Instant>) -> Res<bool> {
+        let mut holder = self.mutex.held()?;
+        let (me, times) = (holder.thread, holder.times);
+        self.waiting.queue.lock().unwrap().push(me);
+        holder.thread = 0;
+        holder.times = 0;
+        self.mutex.0.free.notify_one();
+        let mut notified = true;
+        while self.waiting.queue.lock().unwrap().contains(&me) {
+            match end {
+                None => holder = self.waiting.woken.wait(holder).unwrap(),
+                Some(end) => {
+                    let left = end.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        self.waiting.queue.lock().unwrap().retain(|t| *t != me);
+                        notified = false;
+                    } else {
+                        holder = self.waiting.woken.wait_timeout(holder, left).unwrap().0;
+                    }
+                }
+            }
+        }
+        self.mutex.take(holder, me, times);
+        Ok(notified)
+    }
+    fn end(limit: CjDuration) -> Res<Option<Instant>> {
+        if limit <= CjDuration(0) {
+            return throw(ARGUMENT, "the timeout is not positive");
+        }
+        Ok(Some(Instant::now() + limit.std()))
+    }
+    pub fn wait(&self) -> Res<()> {
+        self.wait_until_end(None).map(|_| ())
+    }
+    pub fn wait_within(&self, limit: CjDuration) -> Res<bool> {
+        self.wait_until_end(Self::end(limit)?)
+    }
+    pub fn wait_until<F: Fn() -> Res<bool> + ?Sized>(&self, holds: Ref<F>) -> Res<()> {
+        self.mutex.held()?;
+        while !holds()? {
+            self.wait()?;
+        }
+        Ok(())
+    }
+    pub fn wait_until_within<F: Fn() -> Res<bool> + ?Sized>(&self, holds: Ref<F>, limit: CjDuration) -> Res<bool> {
+        self.mutex.held()?;
+        let end = Self::end(limit)?;
+        while !holds()? {
+            if !self.wait_until_end(end)? {
+                return holds();
+            }
+        }
+        Ok(true)
+    }
+    pub fn notify(&self) -> Res<()> {
+        let _holder = self.mutex.held()?;
+        let mut queue = self.waiting.queue.lock().unwrap();
+        if !queue.is_empty() {
+            queue.remove(0);
+        }
+        self.waiting.woken.notify_all();
+        Ok(())
+    }
+    pub fn notify_all(&self) -> Res<()> {
+        let _holder = self.mutex.held()?;
+        self.waiting.queue.lock().unwrap().clear();
+        self.waiting.woken.notify_all();
+        Ok(())
+    }
+}
+
+/// `AtomicInt64` and its kin. A lock orders all uses, as Cangjie promises.
+pub struct CjAtomic<T>(Shared<T>);
+
+impl<T> Clone for CjAtomic<T> {
+    fn clone(&self) -> Self {
+        CjAtomic(self.0.clone())
+    }
+}
+impl<T: Clone> CjAtomic<T> {
+    pub fn new(value: T) -> Self {
+        CjAtomic(shared(value))
+    }
+    pub fn load(&self) -> T {
+        get(&self.0)
+    }
+    pub fn store(&self, value: T) {
+        set(&self.0, value)
+    }
+    pub fn swap(&self, value: T) -> T {
+        std::mem::replace(&mut *self.0.borrow_mut(), value)
+    }
+}
+impl<T: Clone + PartialEq> CjAtomic<T> {
+    pub fn compare_and_swap(&self, old: T, new: T) -> bool {
+        let mut value = self.0.borrow_mut();
+        let same = *value == old;
+        if same {
+            *value = new;
+        }
+        same
+    }
+}
+macro_rules! atomic_integers {
+    ($($t:ty),*) => {$(
+        impl CjAtomic<$t> {
+            fn update(&self, f: impl Fn($t) -> $t) -> $t {
+                let mut value = self.0.borrow_mut();
+                let old = *value;
+                *value = f(old);
+                old
+            }
+            pub fn fetch_add(&self, by: $t) -> $t {
+                self.update(|v| v.wrapping_add(by))
+            }
+            pub fn fetch_sub(&self, by: $t) -> $t {
+                self.update(|v| v.wrapping_sub(by))
+            }
+            pub fn fetch_and(&self, by: $t) -> $t {
+                self.update(|v| v & by)
+            }
+            pub fn fetch_or(&self, by: $t) -> $t {
+                self.update(|v| v | by)
+            }
+            pub fn fetch_xor(&self, by: $t) -> $t {
+                self.update(|v| v ^ by)
+            }
+        }
+    )*};
+}
+atomic_integers!(i8, i16, i32, i64, u8, u16, u32, u64);
+
+/// `ThreadLocal<T>`: a value for each thread that set one.
+pub struct CjThreadLocal<T>(Shared<HashMap<i64, T>>);
+
+impl<T> Clone for CjThreadLocal<T> {
+    fn clone(&self) -> Self {
+        CjThreadLocal(self.0.clone())
+    }
+}
+impl<T: Clone> CjThreadLocal<T> {
+    pub fn new() -> Self {
+        CjThreadLocal(shared(HashMap::new()))
+    }
+    pub fn get(&self) -> Option<T> {
+        let me = CjThread::current().id;
+        self.0.borrow().get(&me).cloned()
+    }
+    pub fn set(&self, value: Option<T>) {
+        let me = CjThread::current().id;
+        match value {
+            Some(v) => self.0.borrow_mut().insert(me, v),
+            None => self.0.borrow_mut().remove(&me),
+        };
+    }
+}

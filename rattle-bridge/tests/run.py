@@ -19,11 +19,14 @@ REFUSED = {
     "04-values": "Float16", "09-Range": "iterator", "10-arrays": "VArray", "01-IO": "Console",
     "02-reading-writing-files": "ByteArrayStream", "03-Path": "Path", "04-Directories": "Directory",
     "05-regex": "Regex", "06-sorting": "Random", "07-JSON": "JsonValue", "08-Time": "DateTime",
-    "09-random": "Random", "10-threads": "spawn", "11-atomic_operations": "spawn", "12-accesing_thread": "spawn",
-    "13-thread_variables": "spawn", "14-mutexes": "spawn", "15-monitors": "spawn", "16-TCP": "spawn", "17-UDP": "spawn",
+    "09-random": "Random", "16-TCP": "TcpServerSocket", "17-UDP": "UdpSocket",
     "18-HTTP": "..", "20-effectHandlers": "effect handlers", "21-resumption": "effect handlers",
     "04-Function_Overloading": "base class",
 }
+# Lessons whose threads print in an order that isn't fixed, so their lines are compared as a set.
+UNORDERED = {"10-threads", "13-thread_variables"}
+# A lesson that expects its thread to start within 10 ms. On a busy machine it may need another try.
+TIMED = {"15-monitors"}
 # Programs that are wrong, or that would need a guess.
 WRONG = {
     "main() { let x = 1\n x = 2 }": "cannot be assigned",
@@ -33,7 +36,10 @@ WRONG = {
     "struct P { var x = 0\n func f() { x = 1 } }\nmain() { }": "only a mut function",
     "open class A {}\nclass B <: A {}\nmain() { let a: A = B() }": "base class",
     "interface I { func f(): Unit }\nclass C <: I {}\nmain() { }": "lacks f()",
-    "main() { let f = spawn { => 1 } }": "spawn",
+    "main() { let f = spawn { x: Int64 => 1 } }": "no parameters",
+    "main() { let f: Future<String> = spawn { 1 } }": "expected String, found Int64",
+    "main() { synchronized(1) { } }": "needs a mutex",
+    "main() { println(spawn { 1 }) }": "no toString()",
     "main() { break }": "outside a loop",
     "class C {}\nmain() { println(C()) }": "no toString()",
     "main() { let a = 1 + 2.0 }": "expected Int64, found Float64",
@@ -77,7 +83,8 @@ def execute(folder):
     return subprocess.run([compile_with_rustc(folder)], capture_output=True, encoding="utf-8", timeout=20)
 
 
-# Added to a program, this makes it treat exceptions as values, which must not change what it does.
+# Added to a program, these make it share objects between threads, or only treat exceptions as values, which must not change what it does.
+THREADS = "\nfunc cjUnused(): Unit { spawn { } }\n"
 CATCHES = "\nfunc cjUnused(): Unit { try { } finally { } }\n"
 
 
@@ -96,11 +103,17 @@ def case(source, folder, extra=""):
         return "FAILED", f"{name}: {e}"
     if name in REFUSED:
         return "FAILED", f"{name} should be refused"
-    done = execute(folder)
-    got = [line.strip() for line in done.stdout.splitlines()]
     want = [line.strip() for line in want]
+    for _ in range(5 if name in TIMED else 1):
+        done = execute(folder)
+        got = [line.strip() for line in done.stdout.splitlines()]
+        if name in UNORDERED:
+            got, want = sorted(got), sorted(want)
+        if got == want:
+            break
     # A lesson may end with any exit code, since main can return an integer. A panic writes to stderr.
-    if got != want or done.stderr:
+    errors = [x for x in done.stderr.splitlines() if not x.startswith("An exception has occurred in a thread: ")]
+    if got != want or errors:
         return "FAILED", f"{name}: found {got}, expected {want} {done.stderr}"
     return "passed", name
 
@@ -136,6 +149,8 @@ def main():
         jobs = {"programs": [pool.submit(guarded, case, s, t / f"case{i}") for i, s in enumerate(sources)],
                 "programs, with exceptions as values": [
                     pool.submit(guarded, case, s, t / f"value{i}", CATCHES) for i, s in enumerate(sources)],
+                "programs, with threads": [
+                    pool.submit(guarded, case, s, t / f"thread{i}", THREADS) for i, s in enumerate(sources)],
                 "wrong programs": [pool.submit(guarded, wrong, *w) for w in WRONG.items()],
                 "failing programs": [pool.submit(guarded, fails, *w, t / f"fail{i}") for i, w in enumerate(FAILS.items())]}
         bad = 0
@@ -148,7 +163,7 @@ def main():
                     bad += 1
                     print("  FAILED", text)
         if len(sys.argv) > 1:
-            files = [f for f in sorted(t.glob("*/src/main.rt"))] + [HERE.parent / "cj2rt/runtime.rt"]
+            files = [f for f in sorted(t.glob("*/src/main.rt"))] + [t / "case0/src/cj.rt", t / "thread0/src/cj.rt"]
             done = subprocess.run([HERE / "rattle_syntax.sh", sys.argv[1], *files], capture_output=True, encoding="utf-8")
             lines = done.stdout.splitlines()
             print(f"Rattle's reference parser: {sum(x.startswith('parses') for x in lines)} of {len(files)} files parse")

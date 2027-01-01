@@ -5,7 +5,7 @@ import shutil
 import subprocess
 import sys
 
-from .gen import translate
+from .gen import translate_as
 from .syntax import CjError
 
 HEADER = """#![dialect(Rust)]
@@ -29,12 +29,21 @@ def tidy(code):
     return done.stdout if done.returncode == 0 and done.stdout else code
 
 
+def runtime(threads):
+    here = pathlib.Path(__file__).parent
+    text = (here / "runtime.rt").read_text(encoding="utf-8")
+    if threads:
+        before, rest = text.split("// BEGIN sharing.")
+        text = before + (here / "threads.rt").read_text(encoding="utf-8") + rest.split("// END sharing.\n")[1]
+    return text
+
+
 def build(source, folder):
-    code = tidy(translate(source.read_text(encoding="utf-8")))
+    code, threads = translate_as(source.read_text(encoding="utf-8"))
+    code = tidy(code)
     (folder / "src").mkdir(parents=True, exist_ok=True)
     (folder / "src/main.rt").write_text(HEADER.format(name=source.name) + code, encoding="utf-8")
-    runtime = pathlib.Path(__file__).parent / "runtime.rt"
-    (folder / "src/cj.rt").write_text(runtime.read_text(encoding="utf-8"), encoding="utf-8")
+    (folder / "src/cj.rt").write_text(runtime(threads), encoding="utf-8")
 
 
 def main():

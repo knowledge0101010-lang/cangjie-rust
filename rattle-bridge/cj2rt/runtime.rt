@@ -2,11 +2,29 @@
 #![allow(dead_code)]
 
 use std::any::Any;
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::Hash;
-use std::rc::Rc;
-use std::thread::LocalKey;
+
+// BEGIN sharing. If the program starts threads, cj2rt puts threads.rt in the place of this part.
+pub use std::cell::RefCell as Cell;
+pub use std::rc::Rc as Ref;
+
+pub type Global<T> = std::thread::LocalKey<Cell<T>>;
+
+pub fn global_get<T: Clone + 'static>(global: &'static Global<T>) -> T {
+    global.with(|cell| cell.borrow().clone())
+}
+pub fn global_set<T: 'static>(global: &'static Global<T>, value: T) {
+    global.with(|cell| *cell.borrow_mut() = value)
+}
+pub fn global_start<T: 'static>(global: &'static Global<T>) {
+    global.with(|_| ())
+}
+
+/// What any object that threads share has to be.
+pub trait Sharable {}
+impl<T: ?Sized> Sharable for T {}
+// END sharing.
 
 /// Cangjie's `toString`.
 pub trait CjShow {
@@ -71,7 +89,7 @@ pub fn fail(message: &str) -> ! {
 // form `try_..` for programs that catch, and one that panics for programs that don't.
 
 /// An object that can be thrown.
-pub trait Throwable {
+pub trait Throwable: Sharable {
     /// The names of its class and of all classes above that.
     fn kinds(&self) -> &'static [&'static str];
     fn message(&self) -> Res<String>;
@@ -80,13 +98,13 @@ pub trait Throwable {
 }
 
 #[derive(Clone)]
-pub struct Thrown(pub Rc<dyn Throwable>);
+pub struct Thrown(pub Ref<dyn Throwable>);
 
 pub type Res<T> = std::result::Result<T, Thrown>;
 
 impl Thrown {
     pub fn of<T: Throwable + 'static>(object: T) -> Thrown {
-        Thrown(Rc::new(object))
+        Thrown(Ref::new(object))
     }
     pub fn is(&self, class: &str) -> bool {
         self.0.kinds().iter().any(|k| *k == class)
@@ -159,10 +177,10 @@ pub enum Exit<V, R> {
 }
 
 // Variables that a closure shares with its scope, and global variables.
-pub type Shared<T> = Rc<RefCell<T>>;
+pub type Shared<T> = Ref<Cell<T>>;
 
 pub fn shared<T>(value: T) -> Shared<T> {
-    Rc::new(RefCell::new(value))
+    Ref::new(Cell::new(value))
 }
 pub fn get<T: Clone>(cell: &Shared<T>) -> T {
     cell.borrow().clone()
@@ -170,13 +188,6 @@ pub fn get<T: Clone>(cell: &Shared<T>) -> T {
 pub fn set<T>(cell: &Shared<T>, value: T) {
     *cell.borrow_mut() = value;
 }
-pub fn global_get<T: Clone + 'static>(key: &'static LocalKey<RefCell<T>>) -> T {
-    key.with(|cell| cell.borrow().clone())
-}
-pub fn global_set<T: 'static>(key: &'static LocalKey<RefCell<T>>, value: T) {
-    key.with(|cell| *cell.borrow_mut() = value)
-}
-
 fn index_of(i: i64, size: usize) -> Res<usize> {
     if i < 0 || i as u64 >= size as u64 {
         return throw(INDEX, "");
@@ -186,7 +197,7 @@ fn index_of(i: i64, size: usize) -> Res<usize> {
 
 /// `Array<T>`. Copies and slices share their elements, as in Cangjie.
 pub struct CjArray<T> {
-    data: Rc<RefCell<Vec<T>>>,
+    data: Ref<Cell<Vec<T>>>,
     start: usize,
     size: usize,
 }
@@ -198,7 +209,7 @@ impl<T> Clone for CjArray<T> {
 impl<T: Clone> CjArray<T> {
     pub fn from_vec(v: Vec<T>) -> Self {
         let size = v.len();
-        CjArray { data: Rc::new(RefCell::new(v)), start: 0, size }
+        CjArray { data: Ref::new(Cell::new(v)), start: 0, size }
     }
     pub fn try_filled(size: i64, item: T) -> Res<Self> {
         if size < 0 {
@@ -209,7 +220,7 @@ impl<T: Clone> CjArray<T> {
     pub fn filled(size: i64, item: T) -> Self {
         sure(Self::try_filled(size, item))
     }
-    pub fn try_built(size: i64, f: Rc<dyn Fn(i64) -> Res<T>>) -> Res<Self> {
+    pub fn try_built<F: Fn(i64) -> Res<T> + ?Sized>(size: i64, f: Ref<F>) -> Res<Self> {
         if size < 0 {
             return throw(SIZE, "");
         }
@@ -219,7 +230,7 @@ impl<T: Clone> CjArray<T> {
         }
         Ok(Self::from_vec(v))
     }
-    pub fn built(size: i64, f: Rc<dyn Fn(i64) -> T>) -> Self {
+    pub fn built<F: Fn(i64) -> T + ?Sized>(size: i64, f: Ref<F>) -> Self {
         if size < 0 {
             fail("NegativeArraySizeException");
         }
@@ -288,7 +299,7 @@ impl<T: Clone> Iterator for ArrayIter<T> {
 }
 
 /// `ArrayList<T>`, a reference type.
-pub struct CjList<T>(Rc<RefCell<Vec<T>>>);
+pub struct CjList<T>(Ref<Cell<Vec<T>>>);
 
 impl<T> Clone for CjList<T> {
     fn clone(&self) -> Self {
@@ -297,14 +308,15 @@ impl<T> Clone for CjList<T> {
 }
 impl<T: Clone> CjList<T> {
     pub fn from_vec(v: Vec<T>) -> Self {
-        CjList(Rc::new(RefCell::new(v)))
+        CjList(Ref::new(Cell::new(v)))
     }
     pub fn size(&self) -> i64 {
         self.0.borrow().len() as i64
     }
     pub fn try_at(&self, i: i64) -> Res<T> {
-        let i = index_of(i, self.0.borrow().len())?;
-        Ok(self.0.borrow()[i].clone())
+        let items = self.0.borrow();
+        let i = index_of(i, items.len())?;
+        Ok(items[i].clone())
     }
     pub fn at(&self, i: i64) -> T {
         sure(self.try_at(i))
@@ -313,8 +325,9 @@ impl<T: Clone> CjList<T> {
         if i >= 0 && i < self.size() { Some(self.at(i)) } else { None }
     }
     pub fn try_put(&self, i: i64, value: T) -> Res<()> {
-        let i = index_of(i, self.0.borrow().len())?;
-        self.0.borrow_mut()[i] = value;
+        let mut items = self.0.borrow_mut();
+        let i = index_of(i, items.len())?;
+        items[i] = value;
         Ok(())
     }
     pub fn put(&self, i: i64, value: T) {
@@ -324,8 +337,9 @@ impl<T: Clone> CjList<T> {
         self.0.borrow_mut().push(value);
     }
     pub fn try_remove_at(&self, i: i64) -> Res<T> {
-        let i = index_of(i, self.0.borrow().len())?;
-        Ok(self.0.borrow_mut().remove(i))
+        let mut items = self.0.borrow_mut();
+        let i = index_of(i, items.len())?;
+        Ok(items.remove(i))
     }
     pub fn remove_at(&self, i: i64) -> T {
         sure(self.try_remove_at(i))
@@ -366,7 +380,7 @@ impl<T: Clone> Iterator for ListIter<T> {
 }
 
 /// `HashMap<K, V>`, a reference type that iterates in the order of insertion.
-pub struct CjMap<K, V>(Rc<RefCell<MapData<K, V>>>);
+pub struct CjMap<K, V>(Ref<Cell<MapData<K, V>>>);
 
 struct MapData<K, V> {
     places: HashMap<K, usize>,
@@ -379,7 +393,7 @@ impl<K, V> Clone for CjMap<K, V> {
 }
 impl<K: Clone + Eq + Hash, V: Clone> CjMap<K, V> {
     pub fn new() -> Self {
-        CjMap(Rc::new(RefCell::new(MapData { places: HashMap::new(), entries: Vec::new() })))
+        CjMap(Ref::new(Cell::new(MapData { places: HashMap::new(), entries: Vec::new() })))
     }
     pub fn from_vec(v: Vec<(K, V)>) -> Self {
         let map = Self::new();
@@ -579,6 +593,33 @@ pub fn try_rune(code: i64) -> Res<char> {
 }
 pub fn rune(code: i64) -> char {
     sure(try_rune(code))
+}
+
+/// `Duration`, in nanoseconds.
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+pub struct CjDuration(pub i128);
+
+impl CjDuration {
+    pub fn plus(self, other: CjDuration) -> CjDuration {
+        CjDuration(self.0 + other.0)
+    }
+    pub fn minus(self, other: CjDuration) -> CjDuration {
+        CjDuration(self.0 - other.0)
+    }
+    pub fn times(self, n: i64) -> CjDuration {
+        CjDuration(self.0 * n as i128)
+    }
+    /// At most a century, which `Instant` can add.
+    fn std(self) -> std::time::Duration {
+        std::time::Duration::from_nanos(self.0.clamp(0, 3_000_000_000_000_000_000) as u64)
+    }
+}
+pub fn sleep(time: CjDuration) {
+    if time.0 <= 0 {
+        std::thread::yield_now();
+    } else {
+        std::thread::sleep(time.std());
+    }
 }
 
 // Numbers.

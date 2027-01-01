@@ -10,6 +10,8 @@ Representation:
              first value inside a `try`, since Rust can't see that it has one after that
   exception  in a program that catches, `cj::Thrown` in an `Err`; each function gives a Result, and `may` passes an
              error on to the `try` around it or to the caller. In any other program, a panic.
+  threads    a program that uses them has `Arc` for `Rc` and a lock for `RefCell`, and always gives Results, since an
+             exception ends only its thread
 Anything else is refused with CjError. Nothing is translated by guess.
 """
 import re
@@ -22,7 +24,7 @@ PRIM = {**INTS, **FLOATS, "Bool": "bool", "Rune": "char", "String": "String", "U
         "Range": "cj::CjRange"}
 CONT = {"Array": "cj::CjArray", "ArrayList": "cj::CjList", "HashMap": "cj::CjMap", "HashSet": "cj::CjSet",
         "Option": "Option"}
-COPY = {*INTS, *FLOATS, "Bool", "Rune", "Unit", "Nothing", "Range"}
+COPY = {*INTS, *FLOATS, "Bool", "Rune", "Unit", "Nothing", "Range", "Duration"}
 UNIT, NEVER, I64, BOOL, STR, F64 = ("Unit",), ("Nothing",), ("Int64",), ("Bool",), ("String",), ("Float64",)
 RUST_WORDS = set("""as async await box dyn fn impl loop mod move pub ref self Self trait unsafe use where yield gen crate
 extern abstract become do final macro override priv typeof unsized virtual try static struct enum type const
@@ -53,9 +55,18 @@ EXC = {"Exception": None, "ArithmeticException": "Exception", "OverflowException
        "IllegalArgumentException": "Exception", "IllegalFormatException": "IllegalArgumentException",
        "IllegalStateException": "Exception", "IndexOutOfBoundsException": "Exception",
        "NegativeArraySizeException": "Exception", "NoneValueException": "Exception", "TimeoutException": "Exception",
-       "UnsupportedException": "Exception", "ConcurrentModificationException": "Exception"}
+       "UnsupportedException": "Exception", "IllegalSynchronizationStateException": "Exception",
+       "ConcurrentModificationException": "Exception"}
 # A caught exception of a class that has subclasses. What it has beyond an Exception is out of reach.
 CAUGHT = ("Caught",)
+# Classes of the libraries for threads and time: how many type arguments they take, and their Rust form.
+LIB = {"Future": (1, "cj::CjFuture"), "ThreadLocal": (1, "cj::CjThreadLocal"), "AtomicReference": (1, "cj::CjAtomic"),
+       "AtomicBool": (0, "cj::CjAtomic<bool>"), **{f"Atomic{k}": (0, f"cj::CjAtomic<{v}>") for k, v in INTS.items()},
+       "Mutex": (0, "cj::CjMutex"), "ReentrantMutex": (0, "cj::CjMutex"), "Monitor": (0, "cj::CjCondition"),
+       "Condition": (0, "cj::CjCondition"), "Thread": (0, "cj::CjThread"), "Duration": (0, "cj::CjDuration")}
+DURATION = ("Duration",)
+TIMES = {"Zero": 0, "nanosecond": 1, "microsecond": 10 ** 3, "millisecond": 10 ** 6, "second": 10 ** 9,
+         "minute": 60 * 10 ** 9, "hour": 3600 * 10 ** 9, "day": 86400 * 10 ** 9}
 # Members of built-in types: (type, name) -> (parameter types, result, template). $0 is the receiver; 0 and 1 in a
 # type are its arguments. A property has None for its parameters.
 S = ("String",)
@@ -108,6 +119,35 @@ MEMBERS = {
     ("Option", "getOrThrow"): ([], 0, "cj::unwrapped($0)"),
     ("Option", "isSome"): ([], BOOL, "$0.is_some()"),
     ("Option", "isNone"): ([], BOOL, "$0.is_none()"),
+}
+# A ? marks a call that always gives a Result.
+MEMBERS |= {
+    ("Future", "get"): ([], 0, "?$0.get()"),
+    ("Future", "get(timeout)"): ([("Duration",)], 0, "?$0.get_within($1)"),
+    ("Future", "tryGet"): ([], ("Option", 0), "?$0.try_get()"),
+    ("Future", "cancel"): ([], UNIT, "$0.cancel()"),
+    ("Future", "thread"): (None, ("Thread",), "$0.thread()"),
+    ("Thread", "id"): (None, I64, "$0.id()"),
+    ("Thread", "hasPendingCancellation"): (None, BOOL, "$0.cancelled()"),
+    ("ThreadLocal", "get"): ([], ("Option", 0), "$0.get()"),
+    ("ThreadLocal", "set"): ([("Option", 0)], UNIT, "$0.set($1)"),
+    ("AtomicReference", "load"): ([], 0, "$0.load()"),
+    ("AtomicReference", "store"): ([0], UNIT, "$0.store($1)"),
+    ("AtomicReference", "swap"): ([0], 0, "$0.swap($1)"),
+    **{(f"Atomic{k}", m): (ps, r, f"$0.{c}") for k in [*INTS, "Bool"] for m, ps, r, c in [
+        ("load", [], (k,), "load()"), ("store", [(k,)], UNIT, "store($1)"), ("swap", [(k,)], (k,), "swap($1)"),
+        ("compareAndSwap", [(k,), (k,)], BOOL, "compare_and_swap($1, $2)")]},
+    **{(f"Atomic{k}", f"fetch{o}"): ([(k,)], (k,), f"$0.fetch_{o.lower()}($1)")
+       for k in INTS for o in ("Add", "Sub", "And", "Or", "Xor")},
+    **{(k, m): v for k in ("Mutex", "ReentrantMutex", "Monitor") for m, v in {
+        "lock": ([], UNIT, "$0.lock()"), "tryLock": ([], BOOL, "$0.try_lock()"),
+        "unlock": ([], UNIT, "?$0.unlock()")}.items()},
+    ("Mutex", "condition"): ([], ("Condition",), "?$0.condition()"),
+    **{(k, m): v for k in ("Monitor", "Condition") for m, v in {
+        "wait": ([], UNIT, "?$0.wait()"), "wait(timeout)": ([("Duration",)], BOOL, "?$0.wait_within($1)"),
+        "waitUntil": ([("fn", BOOL)], UNIT, "?$0.wait_until($1)"),
+        "waitUntil(timeout)": ([("fn", BOOL), ("Duration",)], BOOL, "?$0.wait_until_within($1, $2)"),
+        "notify": ([], UNIT, "?$0.notify()"), "notifyAll": ([], UNIT, "?$0.notify_all()")}.items()},
 }
 RISKY = {"$0.remove_at($1)": "$0.try_remove_at($1)", "cj::unwrapped($0)": "cj::try_unwrapped($0)"}
 MATH = {**{f: ([F64], F64, f"($1).{f}()") for f in ("sin", "cos", "tan", "sqrt", "floor", "ceil", "exp")},
@@ -177,6 +217,14 @@ class Gen:
                            t.k == "id" and t.v in EXC and not (p.k == "kw" and p.v == "throw")
                            for p, t in zip(toks[:1] + toks, toks))
         self.top_frames = []
+        declared = {d.name for d in self.decls if d.k == "type" and d.kind != "extend"}
+        self.libs = {k: v for k, v in LIB.items() if k not in declared}
+        # Whether objects may be shared between threads. Then an exception has to be a value too.
+        self.threads = any(t.k == "kw" and t.v in ("spawn", "synchronized") or
+                           t.k == "id" and t.v in self.libs and t.v != "Duration" for t in toks)
+        self.catches = self.catches or self.threads
+        self.rc = "std::sync::Arc" if self.threads else "std::rc::Rc"
+        self.cell = "cj::Cell" if self.threads else "std::cell::RefCell"
         self.shared = set()       # ids of `var` nodes that a closure captures
         self.late = set()         # ids of variables that get their first value inside a `try`
         self.trail = None
@@ -222,6 +270,9 @@ class Gen:
         name = t[0]
         if name in ("fn", "tuple") or name in EXC and len(t) == 1:
             pass
+        elif name in self.libs:
+            if len(t) - 1 != self.libs[name][0]:
+                self.err(n, f"{name} takes {self.libs[name][0]} type arguments")
         elif name in PRIM or name in CONT:
             want = {"HashMap": 2, "Range": None}.get(name, 1 if name in CONT else 0)
             if name == "Range" and t[1:] in ((), (I64,)):
@@ -253,10 +304,11 @@ class Gen:
         if name in EXC or t == CAUGHT:
             return "cj::Thrown"
         if name == "fn":
-            return f"std::rc::Rc<dyn Fn({', '.join(args[1:])}) -> {self.res(args[0])}>"
+            both = " + Send + Sync" if self.threads else ""
+            return f"{self.rc}<dyn Fn({', '.join(args[1:])}) -> {self.res(args[0])}{both}>"
         if name == "tuple":
             return f"({', '.join(args)})"
-        name = CONT.get(name, ident(name))
+        name = self.libs[name][1] if name in self.libs else CONT.get(name, ident(name))
         name += f"<{', '.join(args)}>" if args else ""
         return f"Box<dyn {name}>" if self.is_interface(t) else name
 
@@ -588,8 +640,10 @@ class Gen:
             else:
                 top[name] = sym
             globals_.append(rust)
-            out.append(f"thread_local! {{ static {rust}: std::cell::RefCell<{self.rust(ty or got)}> = "
-                       f"std::cell::RefCell::new({self.sure(code, self.rust(ty or got))}); }}\n")
+            made = f"{self.cell}::new({self.sure(code, self.rust(ty or got))})"
+            out.append(f"static {rust}: cj::Global<{self.rust(ty or got)}> = std::sync::LazyLock::new(|| {made});\n"
+                       if self.threads else
+                       f"thread_local! {{ static {rust}: {self.cell}<{self.rust(ty or got)}> = {made}; }}\n")
         # The prelude comes last, since only then is it known whether it is used.
         for d in self.decls[self.own:] + self.decls[:self.own]:
             if d.k == "type":
@@ -613,7 +667,7 @@ class Gen:
         ret = self.ret_of(d)
         if ret not in (UNIT, NEVER) and ret[0] not in INTS:
             self.err(d, "main returns Unit or an integer")
-        touch = "".join(f"{g}.with(|_| ());\n" for g in globals_)
+        touch = "".join(f"cj::global_start(&{g});\n" for g in globals_)
         if self.catches:
             unit = ret in (UNIT, NEVER)
             ret = UNIT if unit else ret
@@ -804,7 +858,7 @@ class Gen:
         for p in tps:
             self.tps[p] = [b for b in bounds.get(p, []) if b != (p,)]
         for p in tps:
-            bs = ["Clone", "'static"]
+            bs = ["Clone", "'static"] + ["Send", "Sync"] * self.threads
             for b in self.tps[p]:
                 if b[0] in BOUNDS:
                     bs.append(BOUNDS[b[0]])
@@ -839,7 +893,7 @@ class Gen:
             fields = [(ident(f.name), self.rust(self.field_type(f)), f) for f in d.fields]
             listed = "".join(f"{n}: {t},\n" for n, t, _ in fields)
             if d.kind == "class":
-                out.append(f"pub struct {name}{g}(std::rc::Rc<std::cell::RefCell<{name}Data{args}>>);\n"
+                out.append(f"pub struct {name}{g}({self.rc}<{self.cell}<{name}Data{args}>>);\n"
                            f"struct {name}Data{g} {{\n{listed}}}\n"
                            f"impl{g} Clone for {name}{args} {{\nfn clone(&self) -> Self {{ {name}(self.0.clone()) }}\n}}\n")
                 for n, t, f in fields:
@@ -912,6 +966,7 @@ class Gen:
                 ms.append(f"fn set_{p.name}(&mut self, value: {t}){self.arrow(UNIT)};\n")
         sup = "".join(f" + {self.rust(s)[8:-1]}" for s in d.ifaces if s[0] not in BOUNDS)
         sup += "".join(" + cj::CjShow" for s in d.ifaces if s[0] == "ToString")
+        sup += " + Send + Sync" * self.threads
         sup = ": " + sup[3:] if sup else ""
         if d.statics:
             self.err(d, "static members of an interface are not supported")
@@ -1166,7 +1221,7 @@ class Gen:
             self.err(f, "return in init is not supported")
         out.append(code)
         fields = ", ".join(f"{ident(x.name)}: this_{x.name}" for x in d.fields)
-        made = f"{name}(std::rc::Rc::new(std::cell::RefCell::new({name}Data {{ {fields} }})))"
+        made = f"{name}({self.rc}::new({self.cell}::new({name}Data {{ {fields} }})))"
         out.append(made if d.kind == "class" else f"{name} {{ {fields} }}")
         self.pop()
         self.fns.pop()
@@ -1289,9 +1344,11 @@ class Gen:
         if len(args) != len(ps) or any(n for n, _ in args):
             self.err(call, f"expected {len(ps)} arguments")
         codes = [recv] + [self.value(e, fill(p)) for (_, e), p in zip(args, ps)]
+        always = text[0] == "?"
+        text = text.lstrip("?")
         risky = self.catches and text in RISKY
         code = re.sub(r"\$(\d)", lambda m: codes[int(m.group(1))], RISKY[text] if risky else text)
-        return self.may(code) if risky else code, fill(ret)
+        return self.may(code) if risky or always else code, fill(ret)
 
     def call(self, n, want):
         f = n.f
@@ -1412,7 +1469,13 @@ class Gen:
         if name == "toString" and not n.args:
             return self.shown(recv, ty, n), STR
         key = (ty[0], name)
-        if key in MEMBERS and MEMBERS[key][0] is not None:
+        if ty[0] in self.libs and n.args and (ty[0], f"{name}(timeout)") in MEMBERS:
+            limited = n.args[-1][0] == "timeout" or ty[0] == "Future" or ty[0] == "Monitor" and len(n.args) == (
+                2 if name == "waitUntil" else 1)
+            if limited:
+                key = (ty[0], f"{name}(timeout)")
+                n = N("call", n.line, args=[*n.args[:-1], (None, n.args[-1][1])])
+        if key in MEMBERS and MEMBERS[key][0] is not None and not d:
             if ty[0] == "Option" and name == "getOrThrow":
                 recv = self.expr(obj)[0]
             return self.template(MEMBERS[key], recv, n.args, ty[1:], n)
@@ -1492,12 +1555,58 @@ class Gen:
             return self.risk("cj::", "range", f"({a}, {b}, {s}, {plain[5].v})"), ("Range",)
         if name in CONT and name != "Option":
             return self.container(n, name, want)
+        if name == "sleep" and len(plain) == 1:
+            return f"cj::sleep({self.value(plain[0], DURATION)})", UNIT
+        if name in self.libs:
+            return self.library(n, name, plain, want)
         if name in EXC:
             if len(plain) != len(args) or len(args) > 1:
                 self.err(n, f"{name}() takes at most a message")
             msg = self.value(plain[0], STR) if plain else "String::new()"
             return f"cj::exception({self.kind_list(name)}, {msg})", (name,)
         self.err(n, f"{name} is not declared, or is not supported")
+
+    def library(self, n, name, plain, want):
+        """Makes an object of a library class."""
+        rust = self.libs[name][1]
+        if name in ("Mutex", "ReentrantMutex", "Monitor") and not n.args:
+            return f"{rust}::{'monitor' if name == 'Monitor' else 'new'}()", (name,)
+        if name == "ThreadLocal" and not n.args:
+            ty = self.check_type((name, *n.targs), n) if n.targs else (name, TV())
+            if want is not None:
+                self.fits(ty, want) and self.unify(ty, want)
+            return f"{rust}::<{self.rust(ty[1])}>::new()", ty
+        if name.startswith("Atomic") and len(plain) == len(n.args) == 1:
+            if name != "AtomicReference":
+                return f"cj::CjAtomic::new({self.value(plain[0], (name[6:],))})", (name,)
+            ty = self.check_type((name, *n.targs), n) if n.targs else (name, TV())
+            code = self.value(plain[0], ty[1])
+            d = self.decl_of(ty[1])
+            if not d or d.kind != "class":
+                self.err(n, "AtomicReference holds an object of a class")
+            return f"cj::CjAtomic::new({code})", ty
+        self.err(n, f"this way to make a {name} is not supported")
+
+    def x_spawn(self, n, want):
+        w = prune(want) if want else None
+        ret = w[1] if w and not isinstance(w, TV) and w[0] == "Future" else None
+        code, ty = self.closure(n, [], n.body, ret)
+        return f"cj::spawn({code})", ("Future", ty[1])
+
+    def x_synchronized(self, n, want, void=False):
+        """Takes the lock, and gives it back as if in a `finally`."""
+        code, ty = self.expr(n.e)
+        t = prune(ty)
+        if isinstance(t, TV) or t[0] not in ("Mutex", "ReentrantMutex", "Monitor") or t[0] not in self.libs:
+            self.err(n, f"synchronized needs a mutex, found {self.show(t)}")
+        v = self.fresh("held")
+        self.push()
+        self.declare(v, Sym("local", v, v, t, node=n))
+        give = N("call", n.line, f=N("member", n.line, e=N("name", n.line, name=v, targs=()), name="unlock", targs=()),
+                 args=[], targs=())
+        body, ty = self.x_try(N("try", n.line, body=n.body, catches=[], fin=[give], void=False, held=None), want, void)
+        self.pop()
+        return f"{{\nlet {v} = {code};\n{v}.lock();\n{body}\n}}", ty
 
     def container(self, n, name, want):
         k = 2 if name == "HashMap" else 1
@@ -1803,7 +1912,7 @@ class Gen:
         ty = ("fn", self.ret_of(f), *(self.check_type(p.ty, p) for p in f.params))
         if getattr(f, "closure", False):
             return f"{f.rust}.clone()", ty
-        return f"(std::rc::Rc::new({f.rust}) as {self.rust(ty)})", ty
+        return f"({self.rc}::new({f.rust}) as {self.rust(ty)})", ty
 
     def expr(self, n, want=None):
         """Generates an expression. The result is an owned value, and its type."""
@@ -1939,6 +2048,10 @@ class Gen:
                 return self.make_enum(n, d, n.name, [], want, n.e.targs)
             if d and n.name in d.static_syms:
                 return self.read_symbol(d.static_syms[n.name], n)
+            if n.e.name == "Thread" and n.name == "currentThread" and "Thread" in self.libs:
+                return "cj::CjThread::current()", ("Thread",)
+            if n.e.name == "Duration" and n.name in TIMES and "Duration" in self.libs:
+                return f"cj::CjDuration({TIMES[n.name]})", DURATION
             if n.e.name in INTS and n.name in ("Max", "Min"):
                 return f"{PRIM[n.e.name]}::{n.name.upper()}", (n.e.name,)
         if n.e.k == "this" and self.init_field(n.name):
@@ -2046,7 +2159,7 @@ class Gen:
             ty = ("fn", tb[1], ta[2])
             inner = "first(x)?" if self.catches else "first(x)"
             return (f"{{ let (first, second) = ({fa}, {fb}); "
-                    f"std::rc::Rc::new(move |x: {self.rust(ta[2])}| second({inner})) as {self.rust(ty)} }}"), ty
+                    f"{self.rc}::new(move |x: {self.rust(ta[2])}| second({inner})) as {self.rust(ty)} }}"), ty
         if op == "??":
             code, ty = self.expr(n.a)
             t = prune(ty)
@@ -2065,6 +2178,16 @@ class Gen:
         t = prune(ta)
         if isinstance(t, TV):
             self.err(n, f"the type of the left side of {op} is not known")
+        if "Duration" in self.libs and (t == DURATION or t == I64 and op == "*" and self.try_type(n.b) == DURATION):
+            b, tb = self.expr(n.b)
+            tb = prune(tb)
+            if op == "*" and {t, tb} == {DURATION, I64}:
+                return f"{a}.times({b})" if t == DURATION else f"{b}.times({a})", DURATION
+            if t == tb and op in ("+", "-"):
+                return f"{a}.{'plus' if op == '+' else 'minus'}({b})", DURATION
+            if t == tb and op in ("<", "<=", ">", ">=", "==", "!="):
+                return f"({a} {op} {b})", BOOL
+            self.err(n, f"{op} does not apply to {self.show(t)} and {self.show(tb)}")
         if t[0] not in PRIM and self.methods_of(t, op)[0]:
             return self.call_method(N("call", n.line, args=[(None, n.b)], targs=()), n.a, op, want)
         if op == "**":
@@ -2143,6 +2266,8 @@ class Gen:
                 self.err(n, f"the lambda returns {self.show(ty)} and {self.show(r)}")
             if prune(ty) == NEVER:
                 ty = r
+        if ret is None and prune(ty) == NEVER:
+            ty = UNIT
         if ret is not None:
             if isinstance(prune(ret), TV):
                 self.unify(ret, ty)
@@ -2153,7 +2278,7 @@ class Gen:
         fty = ("fn", ty, *(t for _, t, _ in params))
         held = "".join(f"let {c.rust} = {'self' if c.kind == 'self' and not self.inner_this() else c.rust}.clone(); "
                        for c in fn.captures.values())
-        return (f"{{ {held}std::rc::Rc::new(move |{', '.join(ps)}| -> {self.res(self.rust(ty))} {{\n"
+        return (f"{{ {held}{self.rc}::new(move |{', '.join(ps)}| -> {self.res(self.rust(ty))} {{\n"
                 f"{self.returned(code)}}}) "
                 f"as {self.rust(fty)} }}"), fty
 
@@ -2371,7 +2496,7 @@ class Gen:
                     out.append(self.coerce(code, ty, want, s) + ("\n" if prune(ty) != UNIT else ";\n"))
                     ty = want if want is not None else ty
                 continue
-            if s.k in ("if", "match", "try"):
+            if s.k in ("if", "match", "try", "synchronized"):
                 code, t = getattr(self, "x_" + s.k)(s, UNIT, True)
             else:
                 code, t = self.expr(s)
@@ -2572,6 +2697,11 @@ def ascii_names(code):
     return re.sub(r'''"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])'|([^\W\d]\w*)''', spell, code, flags=re.S)
 
 
+def translate_as(src):
+    """Translates a Cangjie program. Gives the text of main.rt without its header, and whether it uses threads."""
+    g = Gen(src)
+    return ascii_names(g.run()), g.threads
+
+
 def translate(src):
-    """Translates a Cangjie program. Gives the text of main.rt, without its header."""
-    return ascii_names(Gen(src).run())
+    return translate_as(src)[0]
