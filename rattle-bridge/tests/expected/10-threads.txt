@@ -1,0 +1,8 @@
+direct:0
+direct:1
+direct:2
+Cangjie Thread:0
+going
+Cangjie Thread:1
+Cangjie Thread:2
+done

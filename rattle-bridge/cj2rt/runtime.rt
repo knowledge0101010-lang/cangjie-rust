@@ -1,0 +1,715 @@
+//! The runtime of programs that cj2rt translates from Cangjie.
+#![allow(dead_code)]
+
+use std::any::Any;
+use std::collections::HashMap;
+use std::hash::Hash;
+
+// BEGIN sharing. If the program starts threads, cj2rt puts threads.rt in the place of this part.
+pub use std::cell::RefCell as Cell;
+pub use std::rc::Rc as Ref;
+
+pub type Global<T> = std::thread::LocalKey<Cell<T>>;
+
+pub fn global_get<T: Clone + 'static>(global: &'static Global<T>) -> T {
+    global.with(|cell| cell.borrow().clone())
+}
+pub fn global_set<T: 'static>(global: &'static Global<T>, value: T) {
+    global.with(|cell| *cell.borrow_mut() = value)
+}
+pub fn global_start<T: 'static>(global: &'static Global<T>) {
+    global.with(|_| ())
+}
+
+/// What any object that threads share has to be.
+pub trait Sharable {}
+impl<T: ?Sized> Sharable for T {}
+// END sharing.
+
+/// Cangjie's `toString`.
+pub trait CjShow {
+    fn try_show(&self) -> Res<String>;
+    fn show(&self) -> String {
+        sure(self.try_show())
+    }
+}
+
+macro_rules! show_as_is {
+    ($($t:ty),*) => {$(
+        impl CjShow for $t {
+            fn try_show(&self) -> Res<String> {
+                Ok(format!("{}", self))
+            }
+        }
+    )*};
+}
+show_as_is!(i8, i16, i32, i64, u8, u16, u32, u64, bool, char, String);
+
+impl CjShow for f64 {
+    fn try_show(&self) -> Res<String> {
+        Ok(format!("{:.6}", self))
+    }
+}
+impl CjShow for f32 {
+    fn try_show(&self) -> Res<String> {
+        Ok(format!("{:.6}", self))
+    }
+}
+impl CjShow for () {
+    fn try_show(&self) -> Res<String> {
+        Ok("()".to_string())
+    }
+}
+impl<T: CjShow> CjShow for Option<T> {
+    fn try_show(&self) -> Res<String> {
+        Ok(match self {
+            Some(x) => format!("Some({})", x.try_show()?),
+            None => "None".to_string(),
+        })
+    }
+}
+
+fn join_shown<T: CjShow>(items: &[T]) -> Res<String> {
+    let mut out = String::from("[");
+    for (i, x) in items.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&x.try_show()?);
+    }
+    out.push_str("]");
+    Ok(out)
+}
+
+pub fn fail(message: &str) -> ! {
+    panic!("An exception has occurred: {}", message)
+}
+
+// Exceptions. A panic ends a Rattle program, so what can be caught is an `Err`. Each function that can throw has a
+// form `try_..` for programs that catch, and one that panics for programs that don't.
+
+/// An object that can be thrown.
+pub trait Throwable: Sharable {
+    /// The names of its class and of all classes above that.
+    fn kinds(&self) -> &'static [&'static str];
+    fn message(&self) -> Res<String>;
+    fn text(&self) -> Res<String>;
+    fn object(&self) -> &dyn Any;
+}
+
+#[derive(Clone)]
+pub struct Thrown(pub Ref<dyn Throwable>);
+
+pub type Res<T> = std::result::Result<T, Thrown>;
+
+impl Thrown {
+    pub fn of<T: Throwable + 'static>(object: T) -> Thrown {
+        Thrown(Ref::new(object))
+    }
+    pub fn is(&self, class: &str) -> bool {
+        self.0.kinds().iter().any(|k| *k == class)
+    }
+    pub fn message(&self) -> Res<String> {
+        self.0.message()
+    }
+}
+impl CjShow for Thrown {
+    fn try_show(&self) -> Res<String> {
+        self.0.text()
+    }
+}
+
+/// An exception of a class of the standard library.
+struct Standard {
+    kinds: &'static [&'static str],
+    message: String,
+}
+impl Throwable for Standard {
+    fn kinds(&self) -> &'static [&'static str] {
+        self.kinds
+    }
+    fn message(&self) -> Res<String> {
+        Ok(self.message.clone())
+    }
+    fn text(&self) -> Res<String> {
+        let name = self.kinds[0];
+        Ok(if self.message.is_empty() { name.to_string() } else { format!("{}: {}", name, self.message) })
+    }
+    fn object(&self) -> &dyn Any {
+        self
+    }
+}
+pub fn exception(kinds: &'static [&'static str], message: String) -> Thrown {
+    Thrown::of(Standard { kinds, message })
+}
+fn throw<T>(kinds: &'static [&'static str], message: &str) -> Res<T> {
+    Err(exception(kinds, message.to_string()))
+}
+const OVERFLOW: &'static [&'static str] = &["OverflowException", "ArithmeticException", "Exception"];
+const ARITHMETIC: &'static [&'static str] = &["ArithmeticException", "Exception"];
+const INDEX: &'static [&'static str] = &["IndexOutOfBoundsException", "Exception"];
+const SIZE: &'static [&'static str] = &["NegativeArraySizeException", "Exception"];
+const ARGUMENT: &'static [&'static str] = &["IllegalArgumentException", "Exception"];
+const NO_VALUE: &'static [&'static str] = &["NoneValueException", "Exception"];
+const MODIFIED: &'static [&'static str] = &["ConcurrentModificationException", "Exception"];
+
+/// Ends the program if nothing caught an exception.
+pub fn uncaught(e: Thrown) -> ! {
+    match e.0.text() {
+        Ok(text) => fail(&text),
+        Err(_) => fail("an exception whose toString() throws"),
+    }
+}
+pub fn sure<T>(result: Res<T>) -> T {
+    match result {
+        Ok(value) => value,
+        Err(e) => uncaught(e),
+    }
+}
+
+/// How control left a `try` that has a `finally`.
+pub enum Exit<V, R> {
+    Value(V),
+    Threw(Thrown),
+    Return(R),
+    /// To one of the loops around it.
+    Jump(usize),
+}
+
+// Variables that a closure shares with its scope, and global variables.
+pub type Shared<T> = Ref<Cell<T>>;
+
+pub fn shared<T>(value: T) -> Shared<T> {
+    Ref::new(Cell::new(value))
+}
+pub fn get<T: Clone>(cell: &Shared<T>) -> T {
+    cell.borrow().clone()
+}
+pub fn set<T>(cell: &Shared<T>, value: T) {
+    *cell.borrow_mut() = value;
+}
+fn index_of(i: i64, size: usize) -> Res<usize> {
+    if i < 0 || i as u64 >= size as u64 {
+        return throw(INDEX, "");
+    }
+    Ok(i as usize)
+}
+
+/// `Array<T>`. Copies and slices share their elements, as in Cangjie.
+pub struct CjArray<T> {
+    data: Ref<Cell<Vec<T>>>,
+    start: usize,
+    size: usize,
+}
+impl<T> Clone for CjArray<T> {
+    fn clone(&self) -> Self {
+        CjArray { data: self.data.clone(), start: self.start, size: self.size }
+    }
+}
+impl<T: Clone> CjArray<T> {
+    pub fn from_vec(v: Vec<T>) -> Self {
+        let size = v.len();
+        CjArray { data: Ref::new(Cell::new(v)), start: 0, size }
+    }
+    pub fn try_filled(size: i64, item: T) -> Res<Self> {
+        if size < 0 {
+            return throw(SIZE, "");
+        }
+        Ok(Self::from_vec(vec![item; size as usize]))
+    }
+    pub fn filled(size: i64, item: T) -> Self {
+        sure(Self::try_filled(size, item))
+    }
+    pub fn try_built<F: Fn(i64) -> Res<T> + ?Sized>(size: i64, f: Ref<F>) -> Res<Self> {
+        if size < 0 {
+            return throw(SIZE, "");
+        }
+        let mut v = Vec::new();
+        for i in 0..size {
+            v.push(f(i)?);
+        }
+        Ok(Self::from_vec(v))
+    }
+    pub fn built<F: Fn(i64) -> T + ?Sized>(size: i64, f: Ref<F>) -> Self {
+        if size < 0 {
+            fail("NegativeArraySizeException");
+        }
+        let mut v = Vec::new();
+        for i in 0..size {
+            v.push(f(i));
+        }
+        Self::from_vec(v)
+    }
+    pub fn size(&self) -> i64 {
+        self.size as i64
+    }
+    pub fn try_at(&self, i: i64) -> Res<T> {
+        let i = self.start + index_of(i, self.size)?;
+        Ok(self.data.borrow()[i].clone())
+    }
+    pub fn at(&self, i: i64) -> T {
+        sure(self.try_at(i))
+    }
+    pub fn try_put(&self, i: i64, value: T) -> Res<()> {
+        let i = self.start + index_of(i, self.size)?;
+        self.data.borrow_mut()[i] = value;
+        Ok(())
+    }
+    pub fn put(&self, i: i64, value: T) {
+        sure(self.try_put(i, value))
+    }
+    pub fn lookup(&self, i: i64) -> Option<T> {
+        if i >= 0 && i < self.size() { Some(self.at(i)) } else { None }
+    }
+    pub fn try_slice(&self, from: i64, to: i64) -> Res<Self> {
+        if from < 0 || to < from || to > self.size() {
+            return throw(INDEX, "");
+        }
+        Ok(CjArray { data: self.data.clone(), start: self.start + from as usize, size: (to - from) as usize })
+    }
+    pub fn slice(&self, from: i64, to: i64) -> Self {
+        sure(self.try_slice(from, to))
+    }
+    pub fn to_vec(&self) -> Vec<T> {
+        self.data.borrow()[self.start..self.start + self.size].to_vec()
+    }
+    pub fn copied(&self) -> Self {
+        Self::from_vec(self.to_vec())
+    }
+    pub fn iter(&self) -> ArrayIter<T> {
+        ArrayIter { array: self.clone(), next: 0 }
+    }
+}
+impl<T: Clone + CjShow> CjShow for CjArray<T> {
+    fn try_show(&self) -> Res<String> {
+        join_shown(&self.to_vec())
+    }
+}
+pub struct ArrayIter<T> {
+    array: CjArray<T>,
+    next: i64,
+}
+impl<T: Clone> Iterator for ArrayIter<T> {
+    type Item = T;
+    fn next(&mut self) -> Option<T> {
+        let item = self.array.lookup(self.next);
+        self.next += 1;
+        item
+    }
+}
+
+/// `ArrayList<T>`, a reference type.
+pub struct CjList<T>(Ref<Cell<Vec<T>>>);
+
+impl<T> Clone for CjList<T> {
+    fn clone(&self) -> Self {
+        CjList(self.0.clone())
+    }
+}
+impl<T: Clone> CjList<T> {
+    pub fn from_vec(v: Vec<T>) -> Self {
+        CjList(Ref::new(Cell::new(v)))
+    }
+    pub fn size(&self) -> i64 {
+        self.0.borrow().len() as i64
+    }
+    pub fn try_at(&self, i: i64) -> Res<T> {
+        let items = self.0.borrow();
+        let i = index_of(i, items.len())?;
+        Ok(items[i].clone())
+    }
+    pub fn at(&self, i: i64) -> T {
+        sure(self.try_at(i))
+    }
+    pub fn lookup(&self, i: i64) -> Option<T> {
+        if i >= 0 && i < self.size() { Some(self.at(i)) } else { None }
+    }
+    pub fn try_put(&self, i: i64, value: T) -> Res<()> {
+        let mut items = self.0.borrow_mut();
+        let i = index_of(i, items.len())?;
+        items[i] = value;
+        Ok(())
+    }
+    pub fn put(&self, i: i64, value: T) {
+        sure(self.try_put(i, value))
+    }
+    pub fn add(&self, value: T) {
+        self.0.borrow_mut().push(value);
+    }
+    pub fn try_remove_at(&self, i: i64) -> Res<T> {
+        let mut items = self.0.borrow_mut();
+        let i = index_of(i, items.len())?;
+        Ok(items.remove(i))
+    }
+    pub fn remove_at(&self, i: i64) -> T {
+        sure(self.try_remove_at(i))
+    }
+    pub fn clear(&self) {
+        self.0.borrow_mut().clear();
+    }
+    pub fn to_vec(&self) -> Vec<T> {
+        self.0.borrow().clone()
+    }
+    pub fn to_array(&self) -> CjArray<T> {
+        CjArray::from_vec(self.to_vec())
+    }
+    pub fn iter(&self) -> ListIter<T> {
+        ListIter { list: self.clone(), next: 0, size: self.size() }
+    }
+}
+impl<T: Clone + CjShow> CjShow for CjList<T> {
+    fn try_show(&self) -> Res<String> {
+        join_shown(&self.to_vec())
+    }
+}
+pub struct ListIter<T> {
+    list: CjList<T>,
+    next: i64,
+    size: i64,
+}
+impl<T: Clone> Iterator for ListIter<T> {
+    type Item = Res<T>;
+    fn next(&mut self) -> Option<Res<T>> {
+        if self.list.size() != self.size {
+            return Some(throw(MODIFIED, ""));
+        }
+        let item = self.list.lookup(self.next);
+        self.next += 1;
+        item.map(Ok)
+    }
+}
+
+/// `HashMap<K, V>`, a reference type that iterates in the order of insertion.
+pub struct CjMap<K, V>(Ref<Cell<MapData<K, V>>>);
+
+struct MapData<K, V> {
+    places: HashMap<K, usize>,
+    entries: Vec<Option<(K, V)>>,
+}
+impl<K, V> Clone for CjMap<K, V> {
+    fn clone(&self) -> Self {
+        CjMap(self.0.clone())
+    }
+}
+impl<K: Clone + Eq + Hash, V: Clone> CjMap<K, V> {
+    pub fn new() -> Self {
+        CjMap(Ref::new(Cell::new(MapData { places: HashMap::new(), entries: Vec::new() })))
+    }
+    pub fn from_vec(v: Vec<(K, V)>) -> Self {
+        let map = Self::new();
+        for (k, x) in v {
+            map.put(k, x);
+        }
+        map
+    }
+    pub fn size(&self) -> i64 {
+        self.0.borrow().places.len() as i64
+    }
+    pub fn lookup(&self, k: K) -> Option<V> {
+        let data = self.0.borrow();
+        let place = *data.places.get(&k)?;
+        data.entries[place].as_ref().map(|e| e.1.clone())
+    }
+    pub fn try_at(&self, k: K) -> Res<V> {
+        try_unwrapped(self.lookup(k))
+    }
+    pub fn at(&self, k: K) -> V {
+        sure(self.try_at(k))
+    }
+    pub fn contains(&self, k: K) -> bool {
+        self.0.borrow().places.contains_key(&k)
+    }
+    pub fn put(&self, k: K, v: V) -> Option<V> {
+        let old = self.lookup(k.clone());
+        let mut data = self.0.borrow_mut();
+        let known = data.places.get(&k).copied();
+        match known {
+            Some(place) => data.entries[place] = Some((k, v)),
+            None => {
+                let place = data.entries.len();
+                data.places.insert(k.clone(), place);
+                data.entries.push(Some((k, v)));
+            }
+        }
+        old
+    }
+    pub fn remove(&self, k: K) -> Option<V> {
+        let mut data = self.0.borrow_mut();
+        let place = data.places.remove(&k)?;
+        let old = data.entries[place].take();
+        // Drop the holes once they outnumber the entries.
+        if data.entries.len() > 2 * data.places.len() + 8 {
+            let kept: Vec<Option<(K, V)>> = data.entries.iter().filter(|e| e.is_some()).cloned().collect();
+            data.places.clear();
+            for (i, e) in kept.iter().enumerate() {
+                if let Some((k, _)) = e {
+                    data.places.insert(k.clone(), i);
+                }
+            }
+            data.entries = kept;
+        }
+        old.map(|e| e.1)
+    }
+    pub fn clear(&self) {
+        let mut data = self.0.borrow_mut();
+        data.places.clear();
+        data.entries.clear();
+    }
+    pub fn to_vec(&self) -> Vec<(K, V)> {
+        self.0.borrow().entries.iter().flatten().cloned().collect()
+    }
+    pub fn keys(&self) -> Vec<K> {
+        self.to_vec().into_iter().map(|e| e.0).collect()
+    }
+    pub fn values(&self) -> Vec<V> {
+        self.to_vec().into_iter().map(|e| e.1).collect()
+    }
+}
+impl<K: Clone + Eq + Hash + CjShow, V: Clone + CjShow> CjShow for CjMap<K, V> {
+    fn try_show(&self) -> Res<String> {
+        let mut shown = Vec::new();
+        for (k, v) in self.to_vec() {
+            shown.push(format!("({}, {})", k.try_show()?, v.try_show()?));
+        }
+        join_shown(&shown)
+    }
+}
+
+/// `HashSet<T>`, a reference type that iterates in the order of insertion.
+pub struct CjSet<T>(CjMap<T, ()>);
+
+impl<T> Clone for CjSet<T> {
+    fn clone(&self) -> Self {
+        CjSet(self.0.clone())
+    }
+}
+impl<T: Clone + Eq + Hash> CjSet<T> {
+    pub fn from_vec(v: Vec<T>) -> Self {
+        let set = CjSet(CjMap::new());
+        for x in v {
+            set.add(x);
+        }
+        set
+    }
+    pub fn size(&self) -> i64 {
+        self.0.size()
+    }
+    pub fn contains(&self, x: T) -> bool {
+        self.0.contains(x)
+    }
+    pub fn add(&self, x: T) -> bool {
+        if self.0.contains(x.clone()) {
+            return false;
+        }
+        self.0.put(x, ());
+        true
+    }
+    pub fn remove(&self, x: T) -> bool {
+        self.0.remove(x).is_some()
+    }
+    pub fn clear(&self) {
+        self.0.clear();
+    }
+    pub fn to_vec(&self) -> Vec<T> {
+        self.0.keys()
+    }
+}
+impl<T: Clone + Eq + Hash + CjShow> CjShow for CjSet<T> {
+    fn try_show(&self) -> Res<String> {
+        join_shown(&self.to_vec())
+    }
+}
+
+/// `Range<Int64>`.
+#[derive(Clone, Copy)]
+pub struct CjRange {
+    pub next: i64,
+    pub end: i64,
+    pub step: i64,
+    pub closed: bool,
+    pub done: bool,
+}
+pub fn try_range(start: i64, end: i64, step: i64, closed: bool) -> Res<CjRange> {
+    if step == 0 {
+        return throw(ARGUMENT, "the step of a range is 0");
+    }
+    Ok(CjRange { next: start, end, step, closed, done: false })
+}
+pub fn range(start: i64, end: i64, step: i64, closed: bool) -> CjRange {
+    sure(try_range(start, end, step, closed))
+}
+impl Iterator for CjRange {
+    type Item = i64;
+    fn next(&mut self) -> Option<i64> {
+        let at = self.next;
+        let inside = if self.step > 0 { at < self.end } else { at > self.end };
+        if self.done || !(inside || (self.closed && at == self.end)) {
+            return None;
+        }
+        match at.checked_add(self.step) {
+            Some(n) => self.next = n,
+            None => self.done = true,
+        }
+        Some(at)
+    }
+}
+
+// Strings are UTF-8, and are measured and indexed in bytes.
+pub fn try_byte_at(s: &str, i: i64) -> Res<u8> {
+    Ok(s.as_bytes()[index_of(i, s.len())?])
+}
+pub fn byte_at(s: &str, i: i64) -> u8 {
+    sure(try_byte_at(s, i))
+}
+pub fn substring(s: &str, from: i64, to: i64) -> String {
+    sure(try_substring(s, from, to))
+}
+pub fn try_substring(s: &str, from: i64, to: i64) -> Res<String> {
+    if from < 0 || to < from || to > s.len() as i64 {
+        return throw(INDEX, "");
+    }
+    match std::str::from_utf8(&s.as_bytes()[from as usize..to as usize]) {
+        Ok(part) => Ok(part.to_string()),
+        Err(_) => throw(ARGUMENT, "the slice splits a character"),
+    }
+}
+pub fn split(s: &str, by: &str) -> CjArray<String> {
+    CjArray::from_vec(s.split(by).map(|p| p.to_string()).collect())
+}
+pub fn join(parts: CjArray<String>, by: &str) -> String {
+    parts.to_vec().join(by)
+}
+pub fn find(s: &str, part: &str) -> Option<i64> {
+    s.find(part).map(|i| i as i64)
+}
+pub fn trim_start(s: &str, set: &str) -> String {
+    s.trim_start_matches(|c: char| set.contains(c)).to_string()
+}
+pub fn trim_end(s: &str, set: &str) -> String {
+    s.trim_end_matches(|c: char| set.contains(c)).to_string()
+}
+pub fn try_rune(code: i64) -> Res<char> {
+    known(u32::try_from(code).ok().and_then(char::from_u32))
+}
+pub fn rune(code: i64) -> char {
+    sure(try_rune(code))
+}
+
+/// `Duration`, in nanoseconds.
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+pub struct CjDuration(pub i128);
+
+impl CjDuration {
+    pub fn plus(self, other: CjDuration) -> CjDuration {
+        CjDuration(self.0 + other.0)
+    }
+    pub fn minus(self, other: CjDuration) -> CjDuration {
+        CjDuration(self.0 - other.0)
+    }
+    pub fn times(self, n: i64) -> CjDuration {
+        CjDuration(self.0 * n as i128)
+    }
+    /// At most a century, which `Instant` can add.
+    fn std(self) -> std::time::Duration {
+        std::time::Duration::from_nanos(self.0.clamp(0, 3_000_000_000_000_000_000) as u64)
+    }
+}
+pub fn sleep(time: CjDuration) {
+    if time.0 <= 0 {
+        std::thread::yield_now();
+    } else {
+        std::thread::sleep(time.std());
+    }
+}
+
+// Numbers.
+fn known<T>(value: Option<T>) -> Res<T> {
+    match value {
+        Some(v) => Ok(v),
+        None => throw(OVERFLOW, ""),
+    }
+}
+pub fn try_int<T: TryFrom<i128>>(value: i128) -> Res<T> {
+    known(T::try_from(value).ok())
+}
+pub fn int<T: TryFrom<i128>>(value: i128) -> T {
+    sure(try_int(value))
+}
+pub fn try_truncated<T: TryFrom<i128>>(value: f64) -> Res<T> {
+    if value.is_nan() || value.is_infinite() {
+        return throw(OVERFLOW, "");
+    }
+    try_int(value as i128)
+}
+pub fn truncated<T: TryFrom<i128>>(value: f64) -> T {
+    sure(try_truncated(value))
+}
+pub fn try_int_pow(base: i64, exponent: u64) -> Res<i64> {
+    match u32::try_from(exponent).ok().and_then(|e| base.checked_pow(e)) {
+        Some(v) => Ok(v),
+        None if base == 0 || base == 1 => Ok(base),
+        None if base == -1 => Ok(if exponent % 2 == 0 { 1 } else { -1 }),
+        None => throw(OVERFLOW, ""),
+    }
+}
+pub fn int_pow(base: i64, exponent: u64) -> i64 {
+    sure(try_int_pow(base, exponent))
+}
+pub fn try_unwrapped<T>(value: Option<T>) -> Res<T> {
+    match value {
+        Some(v) => Ok(v),
+        None => throw(NO_VALUE, ""),
+    }
+}
+pub fn unwrapped<T>(value: Option<T>) -> T {
+    sure(try_unwrapped(value))
+}
+
+/// The integer operators, for programs that catch what they throw.
+pub trait CjInt: Sized {
+    fn try_add(self, other: Self) -> Res<Self>;
+    fn try_sub(self, other: Self) -> Res<Self>;
+    fn try_mul(self, other: Self) -> Res<Self>;
+    fn try_div(self, other: Self) -> Res<Self>;
+    fn try_rem(self, other: Self) -> Res<Self>;
+    fn try_neg(self) -> Res<Self>;
+    fn try_shl(self, by: i128) -> Res<Self>;
+    fn try_shr(self, by: i128) -> Res<Self>;
+}
+macro_rules! checked_operators {
+    ($($t:ty),*) => {$(
+        impl CjInt for $t {
+            fn try_add(self, other: Self) -> Res<Self> {
+                known(self.checked_add(other))
+            }
+            fn try_sub(self, other: Self) -> Res<Self> {
+                known(self.checked_sub(other))
+            }
+            fn try_mul(self, other: Self) -> Res<Self> {
+                known(self.checked_mul(other))
+            }
+            fn try_div(self, other: Self) -> Res<Self> {
+                if other == 0 {
+                    return throw(ARITHMETIC, "divide by zero");
+                }
+                known(self.checked_div(other))
+            }
+            fn try_rem(self, other: Self) -> Res<Self> {
+                if other == 0 {
+                    return throw(ARITHMETIC, "divide by zero");
+                }
+                known(self.checked_rem(other))
+            }
+            fn try_neg(self) -> Res<Self> {
+                known(self.checked_neg())
+            }
+            fn try_shl(self, by: i128) -> Res<Self> {
+                known(u32::try_from(by).ok().and_then(|n| self.checked_shl(n)))
+            }
+            fn try_shr(self, by: i128) -> Res<Self> {
+                known(u32::try_from(by).ok().and_then(|n| self.checked_shr(n)))
+            }
+        }
+    )*};
+}
+checked_operators!(i8, i16, i32, i64, u8, u16, u32, u64);

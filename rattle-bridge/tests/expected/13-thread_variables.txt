@@ -1,0 +1,3 @@
+Local variable of thread1 is 123
+Local variable of thread2 is 290
+Local variable of thread1 is 123
