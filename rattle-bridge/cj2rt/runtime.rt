@@ -1,0 +1,470 @@
+//! The runtime of programs that cj2rt translates from Cangjie.
+#![allow(dead_code)]
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::Hash;
+use std::rc::Rc;
+use std::thread::LocalKey;
+
+/// Cangjie's `toString`.
+pub trait CjShow {
+    fn show(&self) -> String;
+}
+
+macro_rules! show_as_is {
+    ($($t:ty),*) => {$(
+        impl CjShow for $t {
+            fn show(&self) -> String {
+                format!("{}", self)
+            }
+        }
+    )*};
+}
+show_as_is!(i8, i16, i32, i64, u8, u16, u32, u64, bool, char, String);
+
+impl CjShow for f64 {
+    fn show(&self) -> String {
+        format!("{:.6}", self)
+    }
+}
+impl CjShow for f32 {
+    fn show(&self) -> String {
+        format!("{:.6}", self)
+    }
+}
+impl CjShow for () {
+    fn show(&self) -> String {
+        "()".to_string()
+    }
+}
+impl<T: CjShow> CjShow for Option<T> {
+    fn show(&self) -> String {
+        match self {
+            Some(x) => format!("Some({})", x.show()),
+            None => "None".to_string(),
+        }
+    }
+}
+
+fn join_shown<T: CjShow>(items: &[T]) -> String {
+    let mut out = String::from("[");
+    for (i, x) in items.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&x.show());
+    }
+    out.push_str("]");
+    out
+}
+
+pub fn fail(message: &str) -> ! {
+    panic!("An exception has occurred: {}", message)
+}
+
+// Variables that a closure shares with its scope, and global variables.
+pub type Shared<T> = Rc<RefCell<T>>;
+
+pub fn shared<T>(value: T) -> Shared<T> {
+    Rc::new(RefCell::new(value))
+}
+pub fn get<T: Clone>(cell: &Shared<T>) -> T {
+    cell.borrow().clone()
+}
+pub fn set<T>(cell: &Shared<T>, value: T) {
+    *cell.borrow_mut() = value;
+}
+pub fn global_get<T: Clone + 'static>(key: &'static LocalKey<RefCell<T>>) -> T {
+    key.with(|cell| cell.borrow().clone())
+}
+pub fn global_set<T: 'static>(key: &'static LocalKey<RefCell<T>>, value: T) {
+    key.with(|cell| *cell.borrow_mut() = value)
+}
+
+fn index_of(i: i64, size: usize) -> usize {
+    if i < 0 || i as u64 >= size as u64 {
+        fail("IndexOutOfBoundsException");
+    }
+    i as usize
+}
+
+/// `Array<T>`. Copies and slices share their elements, as in Cangjie.
+pub struct CjArray<T> {
+    data: Rc<RefCell<Vec<T>>>,
+    start: usize,
+    size: usize,
+}
+impl<T> Clone for CjArray<T> {
+    fn clone(&self) -> Self {
+        CjArray { data: self.data.clone(), start: self.start, size: self.size }
+    }
+}
+impl<T: Clone> CjArray<T> {
+    pub fn from_vec(v: Vec<T>) -> Self {
+        let size = v.len();
+        CjArray { data: Rc::new(RefCell::new(v)), start: 0, size }
+    }
+    pub fn filled(size: i64, item: T) -> Self {
+        if size < 0 {
+            fail("NegativeArraySizeException");
+        }
+        Self::from_vec(vec![item; size as usize])
+    }
+    pub fn built(size: i64, f: Rc<dyn Fn(i64) -> T>) -> Self {
+        if size < 0 {
+            fail("NegativeArraySizeException");
+        }
+        let mut v = Vec::new();
+        for i in 0..size {
+            v.push(f(i));
+        }
+        Self::from_vec(v)
+    }
+    pub fn size(&self) -> i64 {
+        self.size as i64
+    }
+    pub fn at(&self, i: i64) -> T {
+        self.data.borrow()[self.start + index_of(i, self.size)].clone()
+    }
+    pub fn put(&self, i: i64, value: T) {
+        let i = self.start + index_of(i, self.size);
+        self.data.borrow_mut()[i] = value;
+    }
+    pub fn lookup(&self, i: i64) -> Option<T> {
+        if i >= 0 && i < self.size() { Some(self.at(i)) } else { None }
+    }
+    pub fn slice(&self, from: i64, to: i64) -> Self {
+        if from < 0 || to < from || to > self.size() {
+            fail("IndexOutOfBoundsException");
+        }
+        CjArray { data: self.data.clone(), start: self.start + from as usize, size: (to - from) as usize }
+    }
+    pub fn to_vec(&self) -> Vec<T> {
+        self.data.borrow()[self.start..self.start + self.size].to_vec()
+    }
+    pub fn copied(&self) -> Self {
+        Self::from_vec(self.to_vec())
+    }
+    pub fn iter(&self) -> ArrayIter<T> {
+        ArrayIter { array: self.clone(), next: 0 }
+    }
+}
+impl<T: Clone + CjShow> CjShow for CjArray<T> {
+    fn show(&self) -> String {
+        join_shown(&self.to_vec())
+    }
+}
+pub struct ArrayIter<T> {
+    array: CjArray<T>,
+    next: i64,
+}
+impl<T: Clone> Iterator for ArrayIter<T> {
+    type Item = T;
+    fn next(&mut self) -> Option<T> {
+        let item = self.array.lookup(self.next);
+        self.next += 1;
+        item
+    }
+}
+
+/// `ArrayList<T>`, a reference type.
+pub struct CjList<T>(Rc<RefCell<Vec<T>>>);
+
+impl<T> Clone for CjList<T> {
+    fn clone(&self) -> Self {
+        CjList(self.0.clone())
+    }
+}
+impl<T: Clone> CjList<T> {
+    pub fn from_vec(v: Vec<T>) -> Self {
+        CjList(Rc::new(RefCell::new(v)))
+    }
+    pub fn size(&self) -> i64 {
+        self.0.borrow().len() as i64
+    }
+    pub fn at(&self, i: i64) -> T {
+        let size = self.0.borrow().len();
+        self.0.borrow()[index_of(i, size)].clone()
+    }
+    pub fn lookup(&self, i: i64) -> Option<T> {
+        if i >= 0 && i < self.size() { Some(self.at(i)) } else { None }
+    }
+    pub fn put(&self, i: i64, value: T) {
+        let size = self.0.borrow().len();
+        self.0.borrow_mut()[index_of(i, size)] = value;
+    }
+    pub fn add(&self, value: T) {
+        self.0.borrow_mut().push(value);
+    }
+    pub fn remove(&self, i: i64) -> T {
+        let size = self.0.borrow().len();
+        self.0.borrow_mut().remove(index_of(i, size))
+    }
+    pub fn clear(&self) {
+        self.0.borrow_mut().clear();
+    }
+    pub fn to_vec(&self) -> Vec<T> {
+        self.0.borrow().clone()
+    }
+    pub fn to_array(&self) -> CjArray<T> {
+        CjArray::from_vec(self.to_vec())
+    }
+    pub fn iter(&self) -> ListIter<T> {
+        ListIter { list: self.clone(), next: 0, size: self.size() }
+    }
+}
+impl<T: Clone + CjShow> CjShow for CjList<T> {
+    fn show(&self) -> String {
+        join_shown(&self.to_vec())
+    }
+}
+pub struct ListIter<T> {
+    list: CjList<T>,
+    next: i64,
+    size: i64,
+}
+impl<T: Clone> Iterator for ListIter<T> {
+    type Item = T;
+    fn next(&mut self) -> Option<T> {
+        if self.list.size() != self.size {
+            fail("ConcurrentModificationException");
+        }
+        let item = self.list.lookup(self.next);
+        self.next += 1;
+        item
+    }
+}
+
+/// `HashMap<K, V>`, a reference type that iterates in the order of insertion.
+pub struct CjMap<K, V>(Rc<RefCell<MapData<K, V>>>);
+
+struct MapData<K, V> {
+    places: HashMap<K, usize>,
+    entries: Vec<Option<(K, V)>>,
+}
+impl<K, V> Clone for CjMap<K, V> {
+    fn clone(&self) -> Self {
+        CjMap(self.0.clone())
+    }
+}
+impl<K: Clone + Eq + Hash, V: Clone> CjMap<K, V> {
+    pub fn new() -> Self {
+        CjMap(Rc::new(RefCell::new(MapData { places: HashMap::new(), entries: Vec::new() })))
+    }
+    pub fn from_vec(v: Vec<(K, V)>) -> Self {
+        let map = Self::new();
+        for (k, x) in v {
+            map.put(k, x);
+        }
+        map
+    }
+    pub fn size(&self) -> i64 {
+        self.0.borrow().places.len() as i64
+    }
+    pub fn lookup(&self, k: K) -> Option<V> {
+        let data = self.0.borrow();
+        let place = *data.places.get(&k)?;
+        data.entries[place].as_ref().map(|e| e.1.clone())
+    }
+    pub fn at(&self, k: K) -> V {
+        match self.lookup(k) {
+            Some(v) => v,
+            None => fail("NoneValueException"),
+        }
+    }
+    pub fn contains(&self, k: K) -> bool {
+        self.0.borrow().places.contains_key(&k)
+    }
+    pub fn put(&self, k: K, v: V) -> Option<V> {
+        let old = self.lookup(k.clone());
+        let mut data = self.0.borrow_mut();
+        let known = data.places.get(&k).copied();
+        match known {
+            Some(place) => data.entries[place] = Some((k, v)),
+            None => {
+                let place = data.entries.len();
+                data.places.insert(k.clone(), place);
+                data.entries.push(Some((k, v)));
+            }
+        }
+        old
+    }
+    pub fn remove(&self, k: K) -> Option<V> {
+        let mut data = self.0.borrow_mut();
+        let place = data.places.remove(&k)?;
+        let old = data.entries[place].take();
+        // Drop the holes once they outnumber the entries.
+        if data.entries.len() > 2 * data.places.len() + 8 {
+            let kept: Vec<Option<(K, V)>> = data.entries.iter().filter(|e| e.is_some()).cloned().collect();
+            data.places.clear();
+            for (i, e) in kept.iter().enumerate() {
+                if let Some((k, _)) = e {
+                    data.places.insert(k.clone(), i);
+                }
+            }
+            data.entries = kept;
+        }
+        old.map(|e| e.1)
+    }
+    pub fn clear(&self) {
+        let mut data = self.0.borrow_mut();
+        data.places.clear();
+        data.entries.clear();
+    }
+    pub fn to_vec(&self) -> Vec<(K, V)> {
+        self.0.borrow().entries.iter().flatten().cloned().collect()
+    }
+    pub fn keys(&self) -> Vec<K> {
+        self.to_vec().into_iter().map(|e| e.0).collect()
+    }
+    pub fn values(&self) -> Vec<V> {
+        self.to_vec().into_iter().map(|e| e.1).collect()
+    }
+}
+impl<K: Clone + Eq + Hash + CjShow, V: Clone + CjShow> CjShow for CjMap<K, V> {
+    fn show(&self) -> String {
+        let shown: Vec<String> =
+            self.to_vec().iter().map(|e| format!("({}, {})", e.0.show(), e.1.show())).collect();
+        join_shown(&shown)
+    }
+}
+
+/// `HashSet<T>`, a reference type that iterates in the order of insertion.
+pub struct CjSet<T>(CjMap<T, ()>);
+
+impl<T> Clone for CjSet<T> {
+    fn clone(&self) -> Self {
+        CjSet(self.0.clone())
+    }
+}
+impl<T: Clone + Eq + Hash> CjSet<T> {
+    pub fn from_vec(v: Vec<T>) -> Self {
+        let set = CjSet(CjMap::new());
+        for x in v {
+            set.add(x);
+        }
+        set
+    }
+    pub fn size(&self) -> i64 {
+        self.0.size()
+    }
+    pub fn contains(&self, x: T) -> bool {
+        self.0.contains(x)
+    }
+    pub fn add(&self, x: T) -> bool {
+        if self.0.contains(x.clone()) {
+            return false;
+        }
+        self.0.put(x, ());
+        true
+    }
+    pub fn remove(&self, x: T) -> bool {
+        self.0.remove(x).is_some()
+    }
+    pub fn clear(&self) {
+        self.0.clear();
+    }
+    pub fn to_vec(&self) -> Vec<T> {
+        self.0.keys()
+    }
+}
+impl<T: Clone + Eq + Hash + CjShow> CjShow for CjSet<T> {
+    fn show(&self) -> String {
+        join_shown(&self.to_vec())
+    }
+}
+
+/// `Range<Int64>`.
+#[derive(Clone, Copy)]
+pub struct CjRange {
+    pub next: i64,
+    pub end: i64,
+    pub step: i64,
+    pub closed: bool,
+    pub done: bool,
+}
+pub fn range(start: i64, end: i64, step: i64, closed: bool) -> CjRange {
+    if step == 0 {
+        fail("IllegalArgumentException: the step of a range is 0");
+    }
+    CjRange { next: start, end, step, closed, done: false }
+}
+impl Iterator for CjRange {
+    type Item = i64;
+    fn next(&mut self) -> Option<i64> {
+        let at = self.next;
+        let inside = if self.step > 0 { at < self.end } else { at > self.end };
+        if self.done || !(inside || (self.closed && at == self.end)) {
+            return None;
+        }
+        match at.checked_add(self.step) {
+            Some(n) => self.next = n,
+            None => self.done = true,
+        }
+        Some(at)
+    }
+}
+
+// Strings are UTF-8, and are measured and indexed in bytes.
+pub fn byte_at(s: &str, i: i64) -> u8 {
+    s.as_bytes()[index_of(i, s.len())]
+}
+pub fn substring(s: &str, from: i64, to: i64) -> String {
+    if from < 0 || to < from || to > s.len() as i64 {
+        fail("IndexOutOfBoundsException");
+    }
+    match std::str::from_utf8(&s.as_bytes()[from as usize..to as usize]) {
+        Ok(part) => part.to_string(),
+        Err(_) => fail("IllegalArgumentException: the slice splits a character"),
+    }
+}
+pub fn split(s: &str, by: &str) -> CjArray<String> {
+    CjArray::from_vec(s.split(by).map(|p| p.to_string()).collect())
+}
+pub fn join(parts: CjArray<String>, by: &str) -> String {
+    parts.to_vec().join(by)
+}
+pub fn find(s: &str, part: &str) -> Option<i64> {
+    s.find(part).map(|i| i as i64)
+}
+pub fn trim_start(s: &str, set: &str) -> String {
+    s.trim_start_matches(|c: char| set.contains(c)).to_string()
+}
+pub fn trim_end(s: &str, set: &str) -> String {
+    s.trim_end_matches(|c: char| set.contains(c)).to_string()
+}
+pub fn rune(code: i64) -> char {
+    match u32::try_from(code).ok().and_then(char::from_u32) {
+        Some(c) => c,
+        None => fail("OverflowException"),
+    }
+}
+
+// Numbers.
+pub fn int<T: TryFrom<i128>>(value: i128) -> T {
+    match T::try_from(value) {
+        Ok(v) => v,
+        Err(_) => fail("OverflowException"),
+    }
+}
+pub fn truncated<T: TryFrom<i128>>(value: f64) -> T {
+    if value.is_nan() || value.is_infinite() {
+        fail("OverflowException");
+    }
+    int(value as i128)
+}
+pub fn int_pow(base: i64, exponent: u64) -> i64 {
+    match u32::try_from(exponent).ok().and_then(|e| base.checked_pow(e)) {
+        Some(v) => v,
+        None if base == 0 || base == 1 => base,
+        None if base == -1 => if exponent % 2 == 0 { 1 } else { -1 },
+        None => fail("OverflowException"),
+    }
+}
+pub fn unwrapped<T>(value: Option<T>) -> T {
+    match value {
+        Some(v) => v,
+        None => fail("NoneValueException"),
+    }
+}
