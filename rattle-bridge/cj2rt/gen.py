@@ -6,11 +6,14 @@ Representation:
   interface  a trait, with values as `Box<dyn I>`
   enum       a Rust enum, whose fields of enum type are boxed
   function   `Rc<dyn Fn(..) -> R>`, or a plain `fn` where it captures nothing
-  variable   a local, or `Shared<T>` if a closure captures it and it is a `var`
+  variable   a local, or `Shared<T>` if a closure captures it and it is a `var`, or `Shared<Option<T>>` if it gets its
+             first value inside a `try`, since Rust can't see that it has one after that
+  exception  in a program that catches, `cj::Thrown` in an `Err`; each function gives a Result, and `may` passes an
+             error on to the `try` around it or to the caller. In any other program, a panic.
 Anything else is refused with CjError. Nothing is translated by guess.
 """
 import re
-from .syntax import CjError, N, parse
+from .syntax import CjError, N, lex, parse
 
 INTS = {"Int8": "i8", "Int16": "i16", "Int32": "i32", "Int64": "i64",
         "UInt8": "u8", "UInt16": "u16", "UInt32": "u32", "UInt64": "u64"}
@@ -34,7 +37,25 @@ OPNAMES = {"+": "add", "-": "sub", "*": "mul", "/": "div", "%": "rem", "==": "eq
 PRELUDE = """
 interface Iterator<T> { func next(): Option<T> }
 interface Iterable<T> { func iterator(): Iterator<T> }
+interface Resource { func isClosed(): Bool
+ func close(): Unit }
+open class CjException <: ToString {
+    let cjMessage: String
+    init() { cjMessage = "" }
+    init(message: String) { cjMessage = message }
+    prop message: String { get() { cjMessage } }
+    func getClassName(): String { "Exception" }
+    func toString(): String { if (message.isEmpty()) { getClassName() } else { "${getClassName()}: ${message}" } }
+}
 """
+# The standard exceptions, each with the class above it.
+EXC = {"Exception": None, "ArithmeticException": "Exception", "OverflowException": "ArithmeticException",
+       "IllegalArgumentException": "Exception", "IllegalFormatException": "IllegalArgumentException",
+       "IllegalStateException": "Exception", "IndexOutOfBoundsException": "Exception",
+       "NegativeArraySizeException": "Exception", "NoneValueException": "Exception", "TimeoutException": "Exception",
+       "UnsupportedException": "Exception", "ConcurrentModificationException": "Exception"}
+# A caught exception of a class that has subclasses. What it has beyond an Exception is out of reach.
+CAUGHT = ("Caught",)
 # Members of built-in types: (type, name) -> (parameter types, result, template). $0 is the receiver; 0 and 1 in a
 # type are its arguments. A property has None for its parameters.
 S = ("String",)
@@ -66,7 +87,7 @@ MEMBERS = {
     ("ArrayList", "get"): ([I64], ("Option", 0), "$0.lookup($1)"),
     ("ArrayList", "add"): ([0], UNIT, "$0.add($1)"),
     ("ArrayList", "append"): ([0], UNIT, "$0.add($1)"),
-    ("ArrayList", "remove"): ([I64], 0, "$0.remove($1)"),
+    ("ArrayList", "remove"): ([I64], 0, "$0.remove_at($1)"),
     ("ArrayList", "clear"): ([], UNIT, "$0.clear()"),
     ("ArrayList", "toArray"): ([], ("Array", 0), "$0.to_array()"),
     ("HashMap", "size"): (None, I64, "$0.size()"),
@@ -88,6 +109,7 @@ MEMBERS = {
     ("Option", "isSome"): ([], BOOL, "$0.is_some()"),
     ("Option", "isNone"): ([], BOOL, "$0.is_none()"),
 }
+RISKY = {"$0.remove_at($1)": "$0.try_remove_at($1)", "cj::unwrapped($0)": "cj::try_unwrapped($0)"}
 MATH = {**{f: ([F64], F64, f"($1).{f}()") for f in ("sin", "cos", "tan", "sqrt", "floor", "ceil", "exp")},
         "log": ([F64], F64, "($1).ln()"), "pow": ([F64, F64], F64, "($1).powf($2)")}
 
@@ -127,6 +149,14 @@ class Fn:
         self.ret, self.depth, self.captures = ret, depth, {}
         self.self_ty, self.self_kind, self.mutates = self_ty, self_kind, False
         self.returns = []
+        self.frames = []
+
+
+class Frame:
+    """A `try` or a `finally` around the code that is being generated."""
+    def __init__(self, label, final, depth):
+        self.label, self.final, self.depth = label, final, depth
+        self.ret, self.returns, self.jumps = TV(), False, []
 
 
 def ident(name):
@@ -137,8 +167,18 @@ def ident(name):
 
 class Gen:
     def __init__(self, src):
-        self.decls = parse(PRELUDE) + parse(src)
+        prelude = parse(PRELUDE)
+        self.prelude = {d.name for d in prelude}
+        self.own = len(prelude)   # where the program's own declarations begin
+        self.decls = prelude + parse(src)
+        toks = lex(src)
+        # Whether exceptions are values here, and not only the end of the program.
+        self.catches = any(t.k == "kw" and t.v == "try" or
+                           t.k == "id" and t.v in EXC and not (p.k == "kw" and p.v == "throw")
+                           for p, t in zip(toks[:1] + toks, toks))
+        self.top_frames = []
         self.shared = set()       # ids of `var` nodes that a closure captures
+        self.late = set()         # ids of variables that get their first value inside a `try`
         self.trail = None
         self.changed = True
         self.used_prelude = set()
@@ -169,6 +209,8 @@ class Gen:
         t = prune(t)
         if isinstance(t, TV):
             return "_"
+        if t == CAUGHT:
+            return "an exception of a class with subclasses"
         if t[0] == "fn":
             return f"({', '.join(map(self.show, t[2:]))}) -> {self.show(t[1])}"
         if t[0] == "tuple":
@@ -178,7 +220,7 @@ class Gen:
     def check_type(self, t, n):
         """Checks that a written type exists."""
         name = t[0]
-        if name in ("fn", "tuple"):
+        if name in ("fn", "tuple") or name in EXC and len(t) == 1:
             pass
         elif name in PRIM or name in CONT:
             want = {"HashMap": 2, "Range": None}.get(name, 1 if name in CONT else 0)
@@ -193,6 +235,8 @@ class Gen:
                 self.err(n, f"{name} takes {len(self.types[name].tparams)} type arguments")
             if name in ("Iterator", "Iterable"):
                 self.used_prelude |= {"Iterator", "Iterable"}
+            elif name in self.prelude:
+                self.used_prelude.add(name)
         else:
             self.err(n, f"type {name} is not supported or not declared")
         return (name, *(self.check_type(a, n) for a in t[1:]))
@@ -206,13 +250,19 @@ class Gen:
         name, args = t[0], [self.rust(a) for a in t[1:]]
         if name in PRIM:
             return PRIM[name]
+        if name in EXC or t == CAUGHT:
+            return "cj::Thrown"
         if name == "fn":
-            return f"std::rc::Rc<dyn Fn({', '.join(args[1:])}) -> {args[0]}>"
+            return f"std::rc::Rc<dyn Fn({', '.join(args[1:])}) -> {self.res(args[0])}>"
         if name == "tuple":
             return f"({', '.join(args)})"
         name = CONT.get(name, ident(name))
         name += f"<{', '.join(args)}>" if args else ""
         return f"Box<dyn {name}>" if self.is_interface(t) else name
+
+    def res(self, rust):
+        """The Rust type of what a function returns."""
+        return f"cj::Res<{rust}>" if self.catches else rust
 
     def finish(self, code):
         def fill(m):
@@ -255,6 +305,9 @@ class Gen:
         if not isinstance(b, TV) and not isinstance(a, TV):
             if b[0] == "Option" and a[0] != "Option":
                 return f"Some({self.coerce(code, a, b[1], n)})"
+            if b[0] in EXC:
+                if b[0] in self.kinds(a[0]):
+                    return code if a[0] in EXC else f"cj::Thrown::of({code})"
             if self.is_interface(b) and a[0] != b[0]:
                 for s in self.supers(a):
                     if s[0] == b[0] and self.unify(s, b):
@@ -267,6 +320,141 @@ class Gen:
                 self.err(n, f"using a {a[0]} as its base class {b[0]} is not supported; use an interface")
             self.err(n, f"expected {self.show(b)}, found {self.show(a)}")
         return code
+
+    def kinds(self, name):
+        """The class of an exception and those above it, or [] for any other type."""
+        out, d = [], self.types.get(name)
+        if d and getattr(d, "exc", None):
+            out, name = [d.name] + [b for b in self.ancestors(d) if b != "CjException"], d.exc
+        while name in EXC:
+            out.append(name)
+            name = EXC[name]
+        return out
+
+    def kind_list(self, name):
+        return "&[" + ", ".join(f'"{k}"' for k in self.kinds(name)) + "]"
+
+    # ---- Exceptions
+    def frames(self):
+        return self.fns[-1].frames if self.fns else self.top_frames
+
+    def throw_to(self, e):
+        """Leaves for the innermost `try`, or else the caller, with an exception."""
+        fs = self.frames()
+        if not fs:
+            return f"return Err({e})"
+        return f"break '{fs[-1].label} " + (f"cj::Exit::Threw({e})" if fs[-1].final else f"Err({e})")
+
+    def may(self, code):
+        """The value of a call that gives a Result, if this program catches exceptions."""
+        if not self.catches:
+            return code
+        if not self.frames():
+            return f"{code}?"
+        return f"(match {code} {{ Ok(v) => v, Err(e) => {self.throw_to('e')} }})"
+
+    def risk(self, before, name, after):
+        """A call of the runtime that may throw."""
+        return self.may(f"{before}try_{name}{after}") if self.catches else before + name + after
+
+    def leave(self, code, ty):
+        """Returns from the function, through any `finally`."""
+        for f in reversed(self.frames()):
+            if f.final:
+                f.returns = True
+                self.unify(f.ret, ty)
+                return f"break '{f.label} cj::Exit::Return({code})"
+        return f"return Ok({code})" if self.catches else f"return {code}"
+
+    def jump(self, kind, label, at):
+        """Breaks or continues the loop at a place in `labels`, through any `finally` inside it."""
+        for f in reversed(self.frames()):
+            if f.final and f.depth > at:
+                f.jumps.append((kind, label, at))
+                return f"break '{f.label} cj::Exit::Jump({len(f.jumps) - 1})"
+        return f"{kind} '{label}"
+
+    def framed(self, final, make):
+        frame = Frame(self.fresh("finally" if final else "try"), final, len(self.labels))
+        frames = self.frames()
+        frames.append(frame)
+        try:
+            return frame, *make()
+        finally:
+            frames.pop()
+
+    def x_try(self, n, want, void=False):
+        ty = UNIT if void or n.void or want == UNIT else want
+        if n.held:
+            t = self.lookup(n.held).ty
+            if not any(s[0] == "Resource" for s in [prune(t), *self.supers(t)]):
+                self.err(n, f"{self.show(t)} is not a Resource")
+        if n.fin is None:
+            return self.caught(n, ty)
+        frame, code, ty = self.framed(True, lambda: self.caught(n, ty) if n.catches else self.block(n.body, ty))
+        fin, end = self.block(n.fin, UNIT)
+        never, out = prune(ty) == NEVER, self.fresh("exit")
+        v = "()" if never else self.rust(ty)
+        arms = [f"cj::Exit::Value({'_' if never else 'v'}) => {'unreachable!()' if never else 'v'}",
+                f"cj::Exit::Threw(e) => {self.throw_to('e')}",
+                f"cj::Exit::Return(v) => {self.leave('v', frame.ret)}" if frame.returns else
+                "cj::Exit::Return(_) => unreachable!()"]
+        arms += [f"cj::Exit::Jump({i}) => {self.jump(*j)}" for i, j in enumerate(frame.jumps)]
+        arms.append("cj::Exit::Jump(_) => unreachable!()")
+        returned = self.rust(frame.ret) if frame.returns else "()"
+        return (f"{{\nlet {out}: cj::Exit<{v}, {returned}> = '{frame.label}: {{ cj::Exit::Value({{\n{code}}}) }};\n"
+                f"{fin}match {out} {{\n{''.join(a + ',' + chr(10) for a in arms)}}}\n}}"), \
+            NEVER if prune(end) == NEVER else ty
+
+    def caught(self, n, ty):
+        """A `try` with its catches."""
+        frame, body, t = self.framed(False, lambda: self.block(n.body, ty))
+        every = prune(t) == NEVER
+        ty = t if ty is None and not every else ty
+        done, thrown, out = self.fresh("caught"), self.fresh("thrown"), ""
+        for c in n.catches:
+            self.push()
+            o, k = self.catch(c, thrown)
+            code, t = self.block(c.body, ty)
+            self.pop()
+            if prune(t) != NEVER:
+                every = False
+                ty = t if ty is None else ty
+            out += f"{{\n{o}break '{done} {{\n{code}}};\n{'}' * k}}}\n"
+            if k == 0:
+                break
+        else:
+            out += self.throw_to(thrown) + "\n"
+        v, r = "()" if every or ty is None else self.rust(ty), self.fresh("tried")
+        return (f"{{\nlet {r}: cj::Res<{v}> = '{frame.label}: {{ Ok({{\n{body}}}) }};\nmatch {r} {{\n"
+                f"{'Ok(_) => unreachable!()' if every else 'Ok(v) => v'},\n"
+                f"Err({thrown}) => '{done}: {{\n{out}}}\n}}\n}}"), NEVER if every else ty
+
+    def catch(self, c, thrown):
+        """Opens the block that is entered if a catch takes the exception."""
+        names = []
+        for t in c.types or [("Exception",)]:
+            if not self.kinds(self.check_type(t, c)[0]):
+                self.err(c, f"{self.show(t)} is not an exception")
+            names.append(t[0])
+        # The type of the variable is the nearest class above all that are listed.
+        common = next(k for k in self.kinds(names[0]) if all(k in self.kinds(x) for x in names))
+        exact = common not in EXC and len(names) == 1 and \
+            not any(common in self.kinds(x)[1:] for x in self.types)
+        if "Exception" in names:
+            code, count = "", 0
+        else:
+            code, count = "if " + " || ".join(f'{thrown}.is("{x}")' for x in names) + " {\n", 1
+        if c.name == "_":
+            return code, count
+        r = self.rust_local(c.name)
+        ty = (common,) if common in EXC or exact else CAUGHT
+        self.declare(c.name, Sym("local", c.name, r, ty, node=c))
+        if exact:
+            found = self.fresh("found")
+            return (f"if let Some({found}) = {thrown}.0.object().downcast_ref::<{ident(common)}>() {{\n"
+                    f"let {r} = {found}.clone();\n"), 1
+        return f"{code}let {r} = {thrown}.clone();\n", count
 
     def ancestors(self, d):
         out = []
@@ -284,6 +472,7 @@ class Gen:
 
     def declare(self, name, sym):
         sym.depth = self.fns[-1].depth if self.fns else 0
+        sym.frames = len(self.frames())
         self.scopes[-1][name] = sym
         return sym
 
@@ -316,13 +505,16 @@ class Gen:
         """The type of an expression on its own, or None."""
         outer, self.trail = self.trail, []
         keep = self.counter
-        depth = len(self.scopes)
+        depth, fns, labels = len(self.scopes), list(self.fns), self.labels
+        loops = len(labels)
         try:
             return self.freeze(self.expr(e, want)[1])
         except CjError:
             return None
         finally:
             del self.scopes[depth:]
+            self.fns[:], self.labels = fns, labels
+            del labels[loops:]
             for tv in self.trail:
                 tv.ref = None
             self.trail, self.counter = outer, keep
@@ -360,9 +552,9 @@ class Gen:
         top, out, globals_ = self.scopes[0], [], []
         for d in self.decls:
             if d.k == "type" and d.kind != "extend":
-                if d.name in self.types and d.name not in ("Iterator", "Iterable"):
+                if d.name in self.types and d.name not in self.prelude:
                     self.err(d, f"{d.name} is declared twice")
-                if d.name in PRIM or d.name in CONT:
+                if d.name in PRIM or d.name in CONT or d.name in EXC or d.name == CAUGHT[0]:
                     self.err(d, f"{d.name} hides a built-in type, which is not supported")
                 self.types[d.name] = d
                 d.base = None
@@ -397,9 +589,9 @@ class Gen:
                 top[name] = sym
             globals_.append(rust)
             out.append(f"thread_local! {{ static {rust}: std::cell::RefCell<{self.rust(ty or got)}> = "
-                       f"std::cell::RefCell::new({code}); }}\n")
+                       f"std::cell::RefCell::new({self.sure(code, self.rust(ty or got))}); }}\n")
         # The prelude comes last, since only then is it known whether it is used.
-        for d in self.decls[2:] + self.decls[:2]:
+        for d in self.decls[self.own:] + self.decls[:self.own]:
             if d.k == "type":
                 out.append(self.type_decl(d))
             elif d.k == "func":
@@ -407,6 +599,9 @@ class Gen:
         if "main" not in self.funcs:
             raise CjError(1, "the program has no main()")
         return self.finish("\n".join(o for o in out if o))
+
+    def sure(self, code, ty):
+        return f"cj::sure((|| -> cj::Res<{ty}> {{ Ok({code}) }})())" if self.catches else code
 
     def name_overloads(self, fs, base):
         for i, f in enumerate(fs):
@@ -419,6 +614,12 @@ class Gen:
         if ret not in (UNIT, NEVER) and ret[0] not in INTS:
             self.err(d, "main returns Unit or an integer")
         touch = "".join(f"{g}.with(|_| ());\n" for g in globals_)
+        if self.catches:
+            unit = ret in (UNIT, NEVER)
+            ret = UNIT if unit else ret
+            run = "cj::sure(cj_main())"
+            return (f"fn cj_main() -> {self.res(self.rust(ret))} {{\n{self.body(d, ret)}}}\n"
+                    f"fn main() {{\n{touch}{run if unit else f'std::process::exit({run} as i32)'};\n}}\n")
         if ret == UNIT or ret == NEVER:
             body = self.body(d, UNIT)
             return f"fn main() {{\n{touch}{body}}}\n"
@@ -457,10 +658,17 @@ class Gen:
                 self.exts[t[0]][name] = fs
             self.ext_supers.setdefault(t[0], []).extend(d.supers)
             return
-        d.base, d.fields, d.methods, d.props, d.inits = None, [], {}, {}, []
+        d.base, d.fields, d.methods, d.props, d.inits, d.exc = None, [], {}, {}, [], None
         ifaces = []
         for s in d.supers:
+            if s[0] in EXC:
+                if d.tparams:
+                    self.err(d, "a generic exception is not supported")
+                d.exc, s = s[0], ("CjException",)
+                self.used_prelude.add("CjException")
             o = self.types.get(s[0])
+            if s[0] in self.prelude and o.kind == "interface" and s[0] == "Resource":
+                self.used_prelude.add("Resource")
             if o and o.kind == "class":
                 if d.kind != "class" or d.base:
                     self.err(d, f"{d.name} cannot inherit {s[0]}")
@@ -491,6 +699,7 @@ class Gen:
             if not hasattr(b, "fields"):
                 self.prepare(b)
             d.fields = list(b.fields)
+            d.exc = d.exc or b.exc
             inherited = [m for fs in b.methods.values() for m in fs] + list(b.props.values())
             d.ifaces = d.ifaces + [i for i in b.ifaces if i not in d.ifaces]
         for s in self.all_ifaces(d):
@@ -501,6 +710,9 @@ class Gen:
         for m in members:
             m.owner = d
             static = "static" in m.mods
+            if d.exc and (m.k == "var" and getattr(m.pat, "name", "") == "message" or m.k == "func" and
+                          m.name == "init" and any(p.field and p.name == "message" for p in m.params)):
+                self.err(m, "a field that hides an exception's message is not supported")
             if m.k == "var":
                 if static:
                     d.statics.append(m)
@@ -570,6 +782,8 @@ class Gen:
         else:
             if m.tparams and d.kind == "interface":
                 self.err(m, "a generic method in an interface is not supported")
+            if m.name == "getClassName" and (d.exc or d.name == "CjException") and m.k == "func" and getattr(m, "named", d.name == "CjException"):
+                m.named, m.body = True, [N("str", m.line, v=[d.name])]
             d.methods.setdefault(m.name, []).append(m)
 
     def all_ifaces(self, d):
@@ -611,7 +825,8 @@ class Gen:
     def type_decl(self, d):
         if d.kind == "extend":
             return "" if d.target[0] in self.types else self.extension(d)
-        if any(d is x for x in self.decls[:2]) and d.name not in self.used_prelude:
+        if any(d is x for x in self.decls[:self.own]) and \
+                (d.name not in self.used_prelude or self.types[d.name] is not d):
             return ""
         keep = dict(self.tps)
         g = self.generics(d.tparams, d.bounds, d)
@@ -659,6 +874,13 @@ class Gen:
                 out.append(f"impl{g} {name}{args} {{\n{''.join(impl)}}}\n")
             for s in self.all_ifaces(d):
                 out.append(self.implement(d, s, g, name + args))
+            if d.exc:
+                text = next(f.rust for f in d.methods["toString"] if not f.params)
+                out.append(f"impl cj::Throwable for {name} {{\n"
+                           f"fn kinds(&self) -> &'static [&'static str] {{ {self.kind_list(d.name)} }}\n"
+                           f"fn message(&self) -> cj::Res<String> {{ self.get_message() }}\n"
+                           f"fn text(&self) -> cj::Res<String> {{ self.{text}() }}\n"
+                           f"fn object(&self) -> &dyn std::any::Any {{ self }}\n}}\n")
         self.tps = keep
         return "\n".join(out)
 
@@ -671,7 +893,10 @@ class Gen:
         if self_kind:
             ps.insert(0, "&mut self" if mutates else "&self")
         ret = self.ret_of(f)
-        return f"({', '.join(ps)})" + ("" if ret == UNIT else f" -> {self.rust(ret)}")
+        return f"({', '.join(ps)})" + self.arrow(ret)
+
+    def arrow(self, ret):
+        return "" if ret == UNIT and not self.catches else f" -> {self.res(self.rust(ret))}"
 
     def interface(self, d, g, name, args):
         ms = []
@@ -682,9 +907,9 @@ class Gen:
                 ms.append(f"fn {f.rust}{self.signature(f, 'interface', 'mut' in f.mods)};\n")
         for p in d.props.values():
             t = self.rust(self.check_type(p.ty, p))
-            ms.append(f"fn get_{p.name}(&self) -> {t};\n")
+            ms.append(f"fn get_{p.name}(&self) -> {self.res(t)};\n")
             if "mut" in p.mods:
-                ms.append(f"fn set_{p.name}(&mut self, value: {t});\n")
+                ms.append(f"fn set_{p.name}(&mut self, value: {t}){self.arrow(UNIT)};\n")
         sup = "".join(f" + {self.rust(s)[8:-1]}" for s in d.ifaces if s[0] not in BOUNDS)
         sup += "".join(" + cj::CjShow" for s in d.ifaces if s[0] == "ToString")
         sup = ": " + sup[3:] if sup else ""
@@ -702,7 +927,8 @@ class Gen:
             fs = d.methods.get("toString")
             if not fs:
                 self.err(d, f"{d.name} lacks toString()")
-            return f"impl{g} cj::CjShow for {me} {{\nfn show(&self) -> String {{ self.toString() }}\n}}\n"
+            return (f"impl{g} cj::CjShow for {me} {{\n"
+                    f"fn try_show(&self) -> cj::Res<String> {{ {'self.toString()' if self.catches else 'Ok(self.toString())'} }}\n}}\n")
         o, ms = self.types[s[0]], []
         m = dict(zip(o.tparams, s[1:]))
         path = me.split("<")[0]
@@ -721,16 +947,16 @@ class Gen:
                 if self.mutates(x) and not mut:
                     self.err(x, f"{f.name}() is not mut in {s[0]}")
                 ps = [f"a{i}: {self.rust(t)}" for i, t in enumerate(want)]
-                arrow = "" if ret == UNIT else f" -> {self.rust(ret)}"
+                arrow = self.arrow(ret)
                 ms.append(f"fn {f.rust}({', '.join(['&mut self' if mut else '&self', *ps])}){arrow} "
                           f"{{ {path}::{x.rust}({', '.join(['self', *(f'a{i}' for i in range(len(ps)))])}) }}\n")
         for p in o.props.values():
             if p.name not in d.props:
                 self.err(d, f"{d.name} lacks property {p.name} of {s[0]}")
             t = self.rust(subst(p.ty, m))
-            ms.append(f"fn get_{p.name}(&self) -> {t} {{ {path}::get_{p.name}(self) }}\n")
+            ms.append(f"fn get_{p.name}(&self) -> {self.res(t)} {{ {path}::get_{p.name}(self) }}\n")
             if "mut" in p.mods:
-                ms.append(f"fn set_{p.name}(&mut self, value: {t}) {{ {path}::set_{p.name}(self, value) }}\n")
+                ms.append(f"fn set_{p.name}(&mut self, value: {t}){self.arrow(UNIT)} {{ {path}::set_{p.name}(self, value) }}\n")
         tr = self.rust(s)[8:-1]
         ms.append(f"fn boxed_{s[0]}(&self) -> Box<dyn {tr}> {{ Box::new(self.clone()) }}\n")
         return f"impl{g} {tr} for {me} {{\n{''.join(ms)}}}\n"
@@ -852,7 +1078,11 @@ class Gen:
         code, _ = self.block(f.body, ret)
         self.last_fn = self.close_function()
         self.labels = labels
-        return code
+        return self.returned(code)
+
+    def returned(self, code):
+        """The body of a function, from a block that gives its value."""
+        return f"Ok({{\n{code}}})\n" if self.catches else code
 
     def function(self, f, name):
         keep = dict(self.tps)
@@ -876,13 +1106,13 @@ class Gen:
         ty, mods = self.check_type(p.ty, p), p.mods
         get = N("func", p.line, name=p.name, params=[], ret=ty, body=p.get, mods=mods - {"mut"}, owner=p.owner,
                 tparams=[], bounds={})
-        out = [f"fn get_{p.name}(&self) -> {self.rust(ty)} {{\n{self.body(get, ty)}}}\n"]
+        out = [f"fn get_{p.name}(&self) -> {self.res(self.rust(ty))} {{\n{self.body(get, ty)}}}\n"]
         if p.set:
             q = N("param", p.line, name=p.set[0], ty=ty, named=False, default=None, field=None)
             f = N("func", p.line, name=p.name, params=[q], ret=UNIT, body=p.set[1], mods=mods, owner=p.owner,
                   tparams=[], bounds={})
             me = "&mut self" if kind == "struct" else "&self"
-            out.append(f"fn set_{p.name}({me}, {self.rust_local(q.name)}: {self.rust(ty)}) {{\n"
+            out.append(f"fn set_{p.name}({me}, {self.rust_local(q.name)}: {self.rust(ty)}){self.arrow(UNIT)} {{\n"
                        f"{self.body(f, UNIT)}}}\n")
         return out
 
@@ -905,7 +1135,7 @@ class Gen:
             code = self.construct(d, call, me)
             self.pop(), self.fns.pop()
             self.labels = labels
-            return f"fn {f.rust}({ps}) -> Self {{\n{code}\n}}\n"
+            return f"fn {f.rust}({ps}) -> {self.res('Self')} {{\n{self.returned(code + chr(10))}}}\n"
         for x in d.fields:
             ty = self.field_type(x)
             sym = Sym("local", x.name, f"this_{x.name}", ty, False, x, 1)
@@ -941,7 +1171,7 @@ class Gen:
         self.pop()
         self.fns.pop()
         self.labels = labels
-        return f"fn {f.rust}({ps}) -> Self {{\n{''.join(out)}\n}}\n"
+        return f"fn {f.rust}({ps}) -> {self.res('Self')} {{\n{self.returned(''.join(out) + chr(10))}}}\n"
 
     def construct_prepare(self, d):
         if not d.inits:
@@ -955,7 +1185,7 @@ class Gen:
         m = dict(zip(d.tparams, ty[1:]))
         f, args = self.pick(d.inits, call, m, d.name)
         turbo = f"::<{', '.join(map(self.rust, ty[1:]))}>" if ty[1:] else ""
-        return f"{ident(d.name)}{turbo}::{f.rust}({', '.join(args)})"
+        return self.may(f"{ident(d.name)}{turbo}::{f.rust}({', '.join(args)})")
 
     # ---- Calls
     def match_args(self, f, call):
@@ -1059,7 +1289,9 @@ class Gen:
         if len(args) != len(ps) or any(n for n, _ in args):
             self.err(call, f"expected {len(ps)} arguments")
         codes = [recv] + [self.value(e, fill(p)) for (_, e), p in zip(args, ps)]
-        return re.sub(r"\$(\d)", lambda m: codes[int(m.group(1))], text), fill(ret)
+        risky = self.catches and text in RISKY
+        code = re.sub(r"\$(\d)", lambda m: codes[int(m.group(1))], RISKY[text] if risky else text)
+        return self.may(code) if risky else code, fill(ret)
 
     def call(self, n, want):
         f = n.f
@@ -1077,9 +1309,9 @@ class Gen:
                 m = {}
                 g, args = self.pick(sym.fn, n, m, f.name)
                 if sym.cell and g.closure:
-                    return f"{g.rust}({', '.join(args)})", self.result(g, m)
+                    return self.may(f"{g.rust}({', '.join(args)})"), self.result(g, m)
                 turbo = "::<" + ", ".join(self.rust(m[p]) for p in g.tparams) + ">" if g.tparams else ""
-                return f"{g.rust}{turbo}({', '.join(args)})", self.result(g, m)
+                return self.may(f"{g.rust}{turbo}({', '.join(args)})"), self.result(g, m)
             member = self.own_member(f)
             if member is not None:
                 return self.call_method(n, member, f.name, want)
@@ -1124,7 +1356,7 @@ class Gen:
         if len(n.args) != len(ty) - 2 or any(a for a, _ in n.args):
             self.err(n, f"expected {len(ty) - 2} arguments")
         args = [self.value(e, t) for (_, e), t in zip(n.args, ty[2:])]
-        return f"({code})({', '.join(args)})", ty[1]
+        return self.may(f"({code})({', '.join(args)})"), ty[1]
 
     def call_static(self, n, d, name):
         if name not in d.static_funcs:
@@ -1132,7 +1364,7 @@ class Gen:
         m = {p: TV() for p in d.tparams}
         f, args = self.pick(d.static_funcs[name], n, m, name)
         turbo = f"::<{', '.join(self.rust(m[p]) for p in d.tparams)}>" if d.tparams else ""
-        return f"{ident(d.name)}{turbo}::{f.rust}({', '.join(args)})", self.result(f, m)
+        return self.may(f"{ident(d.name)}{turbo}::{f.rust}({', '.join(args)})"), self.result(f, m)
 
     def methods_of(self, t, name):
         """The methods of a name, with what their type parameters stand for."""
@@ -1172,7 +1404,7 @@ class Gen:
             call = f"{f.rust}{turbo}({', '.join(args)})"
             if self.mutates(f) or ("mut" in f.mods and d and d.kind == "interface"):
                 return self.on_place(obj, recv, ty, lambda r: f"{r}.{call}", ret, n), ret
-            return f"{recv}.{call}", ret
+            return self.may(f"{recv}.{call}"), ret
         d = self.decl_of(ty)
         field = d and d.kind in ("class", "struct") and any(x.name == name for x in d.fields)
         if field:
@@ -1185,17 +1417,20 @@ class Gen:
                 recv = self.expr(obj)[0]
             return self.template(MEMBERS[key], recv, n.args, ty[1:], n)
         if ty[0] == "Option" and name == "getOrDefault" and len(n.args) == 1:
-            return f"{recv}.clone().unwrap_or_else(|| ({self.value(n.args[0][1], ('fn', ty[1]))})())", ty[1]
+            f = self.value(n.args[0][1], ("fn", ty[1]))
+            if self.catches:
+                return f"(match {recv}.clone() {{ Some(x) => x, None => {self.may(f'({f})()')} }})", ty[1]
+            return f"{recv}.clone().unwrap_or_else(|| ({f})())", ty[1]
         self.err(n, f"{self.show(ty)} has no supported method {name}")
 
     def on_place(self, obj, recv, ty, use, ret, n):
         """Runs a method that changes a struct on the variable itself, or on a copy that is then stored."""
         place = self.place(obj)
         if place:
-            return use(place)
+            return self.may(use(place))
         t, r = self.fresh("changed"), self.fresh("result")
         store = self.store(obj, t, ty)
-        return f"{{ let mut {t} = {self.expr(obj)[0]}; let {r} = {use(t)}; {store} {r} }}"
+        return f"{{ let mut {t} = {self.expr(obj)[0]}; let {r} = {use(t)}; {store} {self.may(r)} }}"
 
     def builtin(self, n, name, want):
         args = n.args
@@ -1226,18 +1461,21 @@ class Gen:
             if name in FLOATS:
                 return f"(({code}) as {to})", (name,)
             if t[0] in FLOATS:
-                return f"cj::truncated::<{to}>(({code}) as f64)", (name,)
-            return f"cj::int::<{to}>(({code}) as {'u32 as ' if t[0] == 'Rune' else ''}i128)", (name,)
+                return self.risk("cj::", "truncated", f"::<{to}>(({code}) as f64)"), (name,)
+            return self.risk("cj::", "int", f"::<{to}>(({code}) as {'u32 as ' if t[0] == 'Rune' else ''}i128)"), (name,)
         if name == "Rune" and len(plain) == 1:
             code, ty = self.expr(plain[0])
             if prune(ty)[0] not in INTS:
                 self.err(n, "Rune() takes an integer")
-            return f"cj::rune(({code}) as i64)", ("Rune",)
+            return self.risk("cj::", "rune", f"(({code}) as i64)"), ("Rune",)
         if name in ("abs", "min", "max") and plain:
             code, ty = self.expr(plain[0])
             t = prune(ty)
             if t[0] not in INTS and t[0] not in FLOATS or t[0].startswith("U") and name == "abs":
                 self.err(n, f"{name}() takes numbers")
+            if name == "abs" and len(plain) == 1 and t[0] in INTS and self.catches:
+                v = self.fresh("value")
+                return f"{{ let {v} = {code}; if {v} < 0 {{ {self.may(f'cj::CjInt::try_neg({v})')} }} else {{ {v} }} }}", t
             if name == "abs" and len(plain) == 1:
                 return (f"{code}.checked_abs().unwrap_or_else(|| cj::fail(\"OverflowException\"))"
                         if t[0] in INTS else f"({code}).abs()"), t
@@ -1251,11 +1489,14 @@ class Gen:
             if len(plain) != 6 or any(e.k != "bool" for e in plain[3:]) or plain[4].v != "true":
                 self.err(n, "Range(..) needs six arguments, and a literal hasEnd of true")
             a, b, s = (self.value(e, I64) for e in plain[:3])
-            return f"cj::range({a}, {b}, {s}, {plain[5].v})", ("Range",)
+            return self.risk("cj::", "range", f"({a}, {b}, {s}, {plain[5].v})"), ("Range",)
         if name in CONT and name != "Option":
             return self.container(n, name, want)
-        if name == "Exception":
-            self.err(n, "exceptions can only be thrown, as in throw Exception(..)")
+        if name in EXC:
+            if len(plain) != len(args) or len(args) > 1:
+                self.err(n, f"{name}() takes at most a message")
+            msg = self.value(plain[0], STR) if plain else "String::new()"
+            return f"cj::exception({self.kind_list(name)}, {msg})", (name,)
         self.err(n, f"{name} is not declared, or is not supported")
 
     def container(self, n, name, want):
@@ -1284,10 +1525,10 @@ class Gen:
             size = self.value(args[0][1], I64)
             if args[1][0] == "item" or args[1][0] == "repeat":
                 if name == "Array":
-                    return f"{turbo}::filled({size}, {self.value(args[1][1], ty[1])})", ty
+                    return self.risk(f"{turbo}::", "filled", f"({size}, {self.value(args[1][1], ty[1])})"), ty
             elif args[1][0] is None:
                 f = self.value(args[1][1], ("fn", elem, I64))
-                made = f"cj::CjArray::<{self.rust(elem)}>::built({size}, {f})"
+                made = self.risk(f"cj::CjArray::<{self.rust(elem)}>::", "built", f"({size}, {f})")
                 return made if name == "Array" else f"{turbo}::from_vec({made}.to_vec())", ty
         self.err(n, f"this way to make a {name} is not supported")
 
@@ -1330,7 +1571,7 @@ class Gen:
             return code
         if not self.can_show(t):
             self.err(n, f"{self.show(t)} has no toString()")
-        return f"cj::CjShow::show(&{code})"
+        return self.risk("cj::CjShow::", "show", f"(&{code})")
 
     def can_show(self, t):
         t = prune(t)
@@ -1340,6 +1581,8 @@ class Gen:
             return all(self.can_show(a) for a in t[1:])
         if t[0] in PRIM:
             return t[0] != "Range"
+        if t[0] in EXC or t == CAUGHT:
+            return True
         return any(s[0] == "ToString" for s in self.supers(t))
 
     def own_member(self, n):
@@ -1417,7 +1660,7 @@ class Gen:
                 return self.place(N("member", e.line, e=own, name=e.name), mut) if own else None
             if s.kind == "local":
                 self.use(s)
-                return None if id(s.node) in self.shared else s.rust
+                return None if id(s.node) in self.shared or id(s.node) in self.late else s.rust
         if e.k == "member":
             if e.e.k == "this" and self.init_field(e.name):
                 return self.init_field(e.name).rust
@@ -1436,6 +1679,12 @@ class Gen:
         if e.k == "name":
             s = self.lookup(e.name)
             if s and s.kind == "local":
+                if getattr(s, "unset", False) and len(self.frames()) > s.frames and id(s.node) not in self.late:
+                    self.late.add(id(s.node))
+                    self.changed = True
+                if id(s.node) in self.late:
+                    self.use(s)
+                    return f"cj::set(&{s.rust}, Some({code}));"
                 if not s.mut:
                     if getattr(s.node, "k", "") == "var" and s.node.init is None:
                         self.use(s)
@@ -1451,7 +1700,7 @@ class Gen:
                 self.err(e, f"{e.name} cannot be assigned")
             field = self.init_field(e.name)
             if field:
-                return f"{field.rust} = {code};"
+                return self.store_field(e, field, code)
             own = self.own_member(e)
             if own:
                 return self.store(N("member", e.line, e=own, name=e.name), code, ty)
@@ -1463,14 +1712,14 @@ class Gen:
             if e.e.k == "name" and e.e.name in self.types and not self.lookup(e.e.name):
                 return self.store_static(e, self.types[e.e.name], e.name, code)
             if e.e.k == "this" and self.init_field(e.name):
-                return f"{self.init_field(e.name).rust} = {code};"
+                return self.store_field(e, self.init_field(e.name), code)
             recv, t, _ = self.receiver(e.e)
             d = self.decl_of(t)
             if d and e.name in d.props:
                 if not d.props[e.name].set and d.kind != "interface":
                     self.err(e, f"property {e.name} has no set()")
                 if d.kind == "class":
-                    return f"{recv}.set_{e.name}({code});"
+                    return self.may(f"{recv}.set_{e.name}({code})") + ";"
                 v = self.fresh("value")
                 return f"let {v} = {code}; " + \
                     self.on_place(e.e, recv, t, lambda r: f"{r}.set_{e.name}({v})", UNIT, e) + ";"
@@ -1504,8 +1753,14 @@ class Gen:
                 self.err(e, f"an element of {self.show(t)} cannot be assigned")
             i = self.value(e.i, t[1] if t[0] == "HashMap" else I64)
             a, b = self.fresh("index"), self.fresh("value")
-            return f"let {a} = {i}; let {b} = {code}; {recv}.put({a}, {b});"
+            put = f"{recv}.put({a}, {b})" if t[0] == "HashMap" else self.risk(f"{recv}.", "put", f"({a}, {b})")
+            return f"let {a} = {i}; let {b} = {code}; {put};"
         self.err(e, "this cannot be assigned")
+
+    def store_field(self, e, field, code):
+        if self.frames() and field.node.init is None:
+            self.err(e, f"field {e.name} gets its value inside a try in init, which is not supported; use a local variable")
+        return f"{field.rust} = {code};"
 
     def store_static(self, e, d, name, code):
         s = d.static_syms.get(name)
@@ -1528,6 +1783,8 @@ class Gen:
     def read_symbol(self, s, n):
         self.use(s)
         if s.kind == "local":
+            if id(s.node) in self.late:
+                return f"cj::unwrapped(cj::get(&{s.rust}))", s.ty
             if id(s.node) in self.shared:
                 return f"cj::get(&{s.rust})", s.ty
             return self.copy(s.rust, s.ty), s.ty
@@ -1641,7 +1898,8 @@ class Gen:
         if n.b is None:
             self.err(n, "a range without an end is not supported here")
         step = self.value(n.step, I64) if n.step else "1i64"
-        return f"cj::range({self.value(n.a, I64)}, {self.value(n.b, I64)}, {step}, {str(n.closed).lower()})", ("Range",)
+        ends = f"{self.value(n.a, I64)}, {self.value(n.b, I64)}"
+        return self.risk("cj::", "range", f"({ends}, {step}, {str(n.closed).lower()})"), ("Range",)
 
     def x_this(self, n, want):
         code, ty = self.this(n)
@@ -1703,13 +1961,15 @@ class Gen:
                         return (f"{recv}.get_{n.name}()" if d.kind == "class" else
                                 self.copy(f"{recv}.{ident(n.name)}", ft)), ft
             if n.name in d.props:
-                return f"{recv}.get_{n.name}()", subst(d.props[n.name].ty, m)
+                return self.may(f"{recv}.get_{n.name}()"), subst(d.props[n.name].ty, m)
             if n.name in d.methods:
                 self.err(n, "a method as a value is not supported; use a lambda")
         for s in self.supers(t):
             o = self.types.get(s[0])
             if o and n.name in o.props:
-                return f"{recv}.get_{n.name}()", subst(o.props[n.name].ty, dict(zip(o.tparams, s[1:])))
+                return self.may(f"{recv}.get_{n.name}()"), subst(o.props[n.name].ty, dict(zip(o.tparams, s[1:])))
+        if n.name == "message" and (t[0] in EXC or t == CAUGHT):
+            return self.may(f"{recv}.message()"), STR
         key = (t[0], n.name)
         if key in MEMBERS and MEMBERS[key][0] is None:
             return self.template(([], *MEMBERS[key][1:]), recv, [], t[1:], n)
@@ -1726,13 +1986,15 @@ class Gen:
             a = self.value(n.i.a, I64)
             b = self.value(n.i.b, I64) if n.i.b else (f"{recv}.size()" if t[0] == "Array" else f"{recv}.len() as i64")
             b += " + 1" if n.i.closed else ""
-            return (f"{recv}.slice({a}, {b})", t) if t[0] == "Array" else (f"cj::substring(&{recv}, {a}, {b})", STR)
+            if t[0] == "Array":
+                return self.risk(f"{recv}.", "slice", f"({a}, {b})"), t
+            return self.risk("cj::", "substring", f"(&{recv}, {a}, {b})"), STR
         if t[0] in ("Array", "ArrayList"):
-            return f"{recv}.at({self.value(n.i, I64)})", t[1]
+            return self.risk(f"{recv}.", "at", f"({self.value(n.i, I64)})"), t[1]
         if t[0] == "HashMap":
-            return f"{recv}.at({self.value(n.i, t[1])})", t[2]
+            return self.risk(f"{recv}.", "at", f"({self.value(n.i, t[1])})"), t[2]
         if t[0] == "String":
-            return f"cj::byte_at(&{recv}, {self.value(n.i, I64)})", ("UInt8",)
+            return self.risk("cj::", "byte_at", f"(&{recv}, {self.value(n.i, I64)})"), ("UInt8",)
         if t[0] == "tuple" and n.i.k == "num" and n.i.v[0].isdigit() and int(n.i.v[0]) < len(t) - 1:
             return self.copy(f"{recv}.{n.i.v[0]}", t[1 + int(n.i.v[0])]), t[1 + int(n.i.v[0])]
         if self.methods_of(t, "[]")[0]:
@@ -1766,6 +2028,8 @@ class Gen:
         if self.methods_of(t, n.op)[0] and t[0] not in PRIM:
             return self.call_method(N("call", n.line, args=[], targs=()), n.e, n.op, want)
         if n.op == "-" and (t[0] in FLOATS or t[0] in INTS and t[0][0] == "I") or n.op == "!" and (t == BOOL or t[0] in INTS):
+            if n.op == "-" and t[0] in INTS and self.catches:
+                return self.may(f"cj::CjInt::try_neg({code})"), t
             return f"({n.op}{code})", t
         self.err(n, f"{n.op} does not apply to {self.show(t)}")
 
@@ -1780,8 +2044,9 @@ class Gen:
             if ta[0] != "fn" or tb[0] != "fn" or len(ta) != 3 or len(tb) != 3 or not self.unify(ta[1], tb[2]):
                 self.err(n, "~> composes two functions of one argument, whose types fit")
             ty = ("fn", tb[1], ta[2])
+            inner = "first(x)?" if self.catches else "first(x)"
             return (f"{{ let (first, second) = ({fa}, {fb}); "
-                    f"std::rc::Rc::new(move |x: {self.rust(ta[2])}| second(first(x))) as {self.rust(ty)} }}"), ty
+                    f"std::rc::Rc::new(move |x: {self.rust(ta[2])}| second({inner})) as {self.rust(ty)} }}"), ty
         if op == "??":
             code, ty = self.expr(n.a)
             t = prune(ty)
@@ -1807,15 +2072,17 @@ class Gen:
                 tb = prune(self.expr(n.b)[1])
                 if tb == I64:
                     b = self.value(n.b, I64)
-                    return f"({a}).powi(cj::int::<i32>({b} as i128))", t
+                    return f"({a}).powi({self.risk('cj::', 'int', f'::<i32>({b} as i128)')})", t
                 return f"({a}).powf({self.value(n.b, F64)})", t
             if t == I64:
-                return f"cj::int_pow({a}, {self.value(n.b, ('UInt64',))})", t
+                return self.risk("cj::", "int_pow", f"({a}, {self.value(n.b, ('UInt64',))})"), t
             self.err(n, f"** does not apply to {self.show(t)}")
         if op in ("<<", ">>"):
             b, tb = self.expr(n.b)
             if t[0] not in INTS or prune(tb)[0] not in INTS:
                 self.err(n, f"{op} needs integers")
+            if self.catches:
+                return self.may(f"cj::CjInt::try_{OPNAMES[op]}({a}, {b} as i128)"), t
             return f"({a} {op} {b})", t
         b = self.value(n.b, t)
         number = t[0] in INTS or t[0] in FLOATS
@@ -1825,6 +2092,8 @@ class Gen:
             if not number or op in "&|^" and t[0] not in INTS or op == "%" and t[0] not in INTS:
                 if not (op in "&|^" and t == BOOL):
                     self.err(n, f"{op} does not apply to {self.show(t)}")
+            if self.catches and t[0] in INTS and op in "+-*/%":
+                return self.may(f"cj::CjInt::try_{OPNAMES[op]}({a}, {b})"), t
             return f"({a} {op} {b})", t
         ordered = number or t[0] in ("String", "Rune") or any(s[0] == "Comparable" for s in self.supers(t))
         equal = ordered or t == BOOL or t == UNIT or any(s[0] in ("Equatable", "Hashable") for s in self.supers(t))
@@ -1835,6 +2104,8 @@ class Gen:
     def x_is(self, n, want):
         code, ty = self.expr(n.e)
         t, w = prune(ty), self.check_type(n.ty, n)
+        if (t[0] in EXC or t == CAUGHT) and self.kinds(w[0]):
+            return f'{code}.is("{w[0]}")', BOOL
         if self.is_interface(t) or self.decl_of(t) and self.decl_of(t).kind == "class" and t != w:
             self.err(n, "a type test that depends on the run is not supported")
         return f"{{ let _ = {code}; {str(t == w).lower()} }}", BOOL
@@ -1882,7 +2153,8 @@ class Gen:
         fty = ("fn", ty, *(t for _, t, _ in params))
         held = "".join(f"let {c.rust} = {'self' if c.kind == 'self' and not self.inner_this() else c.rust}.clone(); "
                        for c in fn.captures.values())
-        return (f"{{ {held}std::rc::Rc::new(move |{', '.join(ps)}| -> {self.rust(ty)} {{\n{code}}}) "
+        return (f"{{ {held}std::rc::Rc::new(move |{', '.join(ps)}| -> {self.res(self.rust(ty))} {{\n"
+                f"{self.returned(code)}}}) "
                 f"as {self.rust(fty)} }}"), fty
 
     def inner_this(self):
@@ -1901,17 +2173,23 @@ class Gen:
             if known and f.ret != UNIT:
                 self.err(n, f"expected a {self.show(f.ret)} to return")
             f.returns.append(UNIT)
-            return "return", NEVER
+            return self.leave("()", UNIT), NEVER
         if known:
             code = self.value(n.e, f.ret)
-            return f"return {code}", NEVER
+            return self.leave(code, f.ret), NEVER
         code, ty = self.expr(n.e)
         f.returns.append(ty)
-        return f"return {code}", NEVER
+        return self.leave(code, ty), NEVER
 
     def x_throw(self, n, want):
         e = n.e
-        if e.k == "call" and e.f.k == "name" and e.f.name.endswith("Exception") and e.f.name not in self.types:
+        if self.catches:
+            code, ty = self.expr(e)
+            t = prune(ty)
+            if t != CAUGHT and (isinstance(t, TV) or not self.kinds(t[0])):
+                self.err(n, f"{self.show(t)} is not an exception")
+            return self.throw_to(code if t[0] in EXC or t == CAUGHT else f"cj::Thrown::of({code})"), NEVER
+        if e.k == "call" and e.f.k == "name" and e.f.name in EXC:
             msg = self.value(e.args[0][1], STR) if e.args else "String::new()"
             name = "" if e.f.name == "Exception" else e.f.name + ": "
             return f'cj::fail(&format!("{name}{{}}", {msg}))', NEVER
@@ -1920,7 +2198,7 @@ class Gen:
     def x_break(self, n, want):
         if not self.labels:
             self.err(n, f"{n.k} outside a loop")
-        return f"{n.k} '{self.labels[-1]}", NEVER
+        return self.jump(n.k, self.labels[-1], len(self.labels) - 1), NEVER
 
     x_continue = x_break
 
@@ -2093,7 +2371,7 @@ class Gen:
                     out.append(self.coerce(code, ty, want, s) + ("\n" if prune(ty) != UNIT else ";\n"))
                     ty = want if want is not None else ty
                 continue
-            if s.k in ("if", "match"):
+            if s.k in ("if", "match", "try"):
                 code, t = getattr(self, "x_" + s.k)(s, UNIT, True)
             else:
                 code, t = self.expr(s)
@@ -2128,7 +2406,10 @@ class Gen:
             sym = Sym("local", s.pat.name, rust, ty, s.mut, s.pat)
             if not s.mut:
                 sym.node = s
+            sym.unset = True
             self.declare(s.pat.name, sym)
+            if id(sym.node) in self.late:
+                return f"let {rust}: cj::Shared<Option<{self.rust(ty)}>> = cj::shared(None);"
             return f"let {mut}{rust}: {self.rust(ty)};"
         code, got = self.expr(s.init, ty)
         code = self.coerce(code, got, ty, s)
@@ -2251,11 +2532,11 @@ class Gen:
         t = prune(ty)
         if isinstance(t, TV):
             self.err(s, "the type of what `for` runs over is not known")
-        label, v = self.fresh("loop"), self.fresh("item")
+        label, v, risky = self.fresh("loop"), self.fresh("item"), False
         if t[0] == "Range":
             it, item = code, I64
         elif t[0] in ("Array", "ArrayList"):
-            it, item = f"{code}.iter()", t[1]
+            it, item, risky = f"{code}.iter()", t[1], t[0] == "ArrayList"
         elif t[0] == "HashSet":
             it, item = f"{code}.to_vec()", t[1]
         elif t[0] == "HashMap":
@@ -2270,9 +2551,11 @@ class Gen:
                 self.err(s, f"`for` over {self.show(t)} is not supported")
             o, m2, _ = self.methods_of(r, "next")
             opt = self.result(o[0], m2)
-            it, item = f"{{ let cursor = {code}.iterator(); std::iter::from_fn(move || cursor.next()) }}", opt[1]
+            risky, each = self.catches, "cursor.next().transpose()" if self.catches else "cursor.next()"
+            it, item = f"{{ let cursor = {self.may(f'{code}.iterator()')}; std::iter::from_fn(move || {each}) }}", opt[1]
         self.push()
-        head = self.bind_pattern(s.pat, v, item, False)
+        head = f"let {v} = {self.may(v) if self.catches else f'cj::sure({v})'};\n" if risky else ""
+        head += self.bind_pattern(s.pat, v, item, False)
         if s.where is not None:
             head += f"if !({self.value(s.where, BOOL)}) {{ continue; }}\n"
         body = self.loop_body(s.body, label)

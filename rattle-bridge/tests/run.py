@@ -20,8 +20,8 @@ REFUSED = {
     "02-reading-writing-files": "ByteArrayStream", "03-Path": "Path", "04-Directories": "Directory",
     "05-regex": "Regex", "06-sorting": "Random", "07-JSON": "JsonValue", "08-Time": "DateTime",
     "09-random": "Random", "10-threads": "spawn", "11-atomic_operations": "spawn", "12-accesing_thread": "spawn",
-    "13-thread_variables": "spawn", "14-mutexes": "spawn", "15-monitors": "spawn", "16-TCP": "try", "17-UDP": "try",
-    "18-HTTP": "..", "19-exceptions": "try", "20-effectHandlers": "try", "21-resumption": "try",
+    "13-thread_variables": "spawn", "14-mutexes": "spawn", "15-monitors": "spawn", "16-TCP": "spawn", "17-UDP": "spawn",
+    "18-HTTP": "..", "20-effectHandlers": "effect handlers", "21-resumption": "effect handlers",
     "04-Function_Overloading": "base class",
 }
 # Programs that are wrong, or that would need a guess.
@@ -38,6 +38,14 @@ WRONG = {
     "class C {}\nmain() { println(C()) }": "no toString()",
     "main() { let a = 1 + 2.0 }": "expected Int64, found Float64",
     "class C {}\nmain() { }\nclass C {}": "declared twice",
+    "main() { try { } }": "needs a catch",
+    "class C {}\nmain() { try { } catch (e: C) { } }": "not an exception",
+    "main() { try { throw 1 } catch (e: Exception) { } }": "not an exception",
+    "class C {}\nmain() { try (c = C()) { } }": "not a Resource",
+    "class C { let x: Int64\n init() { try { x = 1 } finally { } } }\nmain() { }": "inside a try in init",
+    "main() { try { } catch (e: Exception) { } handle (e: X) { } }": "effect handlers",
+    "open class A <: Exception { let x = 1 }\nclass B <: A {}\n"
+    "main() { try { } catch (e: A) { println(e.x) } }": "with subclasses",
 }
 # Programs that must stop with an exception.
 FAILS = {
@@ -47,6 +55,11 @@ FAILS = {
     "main() { println(Int8(300)) }": "Overflow",
     "main() { throw Exception(\"stop\") }": "stop",
     "main() { var z = 0\n println(1 / z) }": "divide by zero",
+    "class E <: Exception { init() { super(\"mine\") } }\nmain() { throw E() }": "E: mine",
+    "main() { try { throw Exception(\"on\") } catch (e: NoneValueException) { } }": "Exception: on",
+    "main() { try { let a = [1]\n println(a[2]) } finally { } }": "IndexOutOfBounds",
+    "let g: Int64 = Option<Int64>.None ?? throw Exception(\"early\")\nmain() { try { println(g) } catch (e: Exception) { } }":
+        "early",
 }
 
 
@@ -64,8 +77,17 @@ def execute(folder):
     return subprocess.run([compile_with_rustc(folder)], capture_output=True, encoding="utf-8", timeout=20)
 
 
-def case(source, folder):
+# Added to a program, this makes it treat exceptions as values, which must not change what it does.
+CATCHES = "\nfunc cjUnused(): Unit { try { } finally { } }\n"
+
+
+def case(source, folder, extra=""):
     name = source.parent.name if source.name == "script.cj" else source.stem
+    want = expected(source) if name not in REFUSED else []
+    if extra:
+        folder.mkdir()
+        source, text = folder / "case.cj", source.read_text(encoding="utf-8")
+        source.write_text(text + extra, encoding="utf-8")
     try:
         build(source, folder)
     except CjError as e:
@@ -76,7 +98,7 @@ def case(source, folder):
         return "FAILED", f"{name} should be refused"
     done = execute(folder)
     got = [line.strip() for line in done.stdout.splitlines()]
-    want = [line.strip() for line in expected(source)]
+    want = [line.strip() for line in want]
     # A lesson may end with any exit code, since main can return an integer. A panic writes to stderr.
     if got != want or done.stderr:
         return "FAILED", f"{name}: found {got}, expected {want} {done.stderr}"
@@ -112,6 +134,8 @@ def main():
         t = pathlib.Path(t)
         sources = sorted((HERE.parent.parent / "lessons").glob("*/*/script.cj")) + sorted(HERE.glob("features/*.cj"))
         jobs = {"programs": [pool.submit(guarded, case, s, t / f"case{i}") for i, s in enumerate(sources)],
+                "programs, with exceptions as values": [
+                    pool.submit(guarded, case, s, t / f"value{i}", CATCHES) for i, s in enumerate(sources)],
                 "wrong programs": [pool.submit(guarded, wrong, *w) for w in WRONG.items()],
                 "failing programs": [pool.submit(guarded, fails, *w, t / f"fail{i}") for i, w in enumerate(FAILS.items())]}
         bad = 0

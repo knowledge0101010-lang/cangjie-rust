@@ -742,13 +742,59 @@ class Parser:
             return N(t.v, line)
         if self.opt("throw"):
             return N("throw", line, e=self.expr())
-        if t.k == "kw" and t.v in ("try", "spawn", "synchronized", "quote", "unsafe"):
+        if self.opt("try"):
+            return self.try_(line)
+        if t.k == "id" and t.v in ("perform", "resume") and self.t[self.i + 1].k == "id" and not self.t[self.i + 1].nl:
+            self.err("effect handlers are not supported")
+        if t.k == "kw" and t.v in ("spawn", "synchronized", "quote", "unsafe"):
             self.err(f"'{t.v}' is not supported yet")
         if t.k == "id" or t.v in SOFT:
             e = N("name", line, name=self.ident(), targs=())
             self.generic(e)
             return e
         self.err(f"unexpected {t.v or 'end of file'!r}")
+
+    def try_(self, line):
+        held = []
+        if self.opt("("):
+            while not self.at(")"):
+                rl, name = self.c.line, self.ident()
+                ty = self.type() if self.opt(":") else None
+                self.eat("=")
+                held.append(N("var", rl, mut=False, pat=N("pvar", rl, name=name, node=None), ty=ty, init=self.expr(),
+                              mods=()))
+                if not self.opt(","):
+                    break
+            self.eat(")")
+        body, catches, fin = self.block(), [], None
+        while self.at("catch"):
+            cl = self.eat("catch").line
+            self.eat("(")
+            name, types = self.ident(), None
+            if self.opt(":"):
+                types = [self.type()]
+                while self.opt("|"):
+                    types.append(self.type())
+            elif name != "_":
+                self.err("expected ':' and a type")
+            self.eat(")")
+            catches.append(N("catch", cl, name=name, types=types, body=self.block()))
+        if self.c.k == "id" and self.c.v == "handle":
+            self.err("effect handlers are not supported")
+        if self.opt("finally"):
+            fin = self.block()
+        void = bool(held)
+        # Each resource is closed as if by a `finally` of its own, before any `catch` of this `try`.
+        for v in reversed(held):
+            use = lambda m: N("call", v.line, f=N("member", v.line, e=N("name", v.line, name=v.pat.name, targs=()),
+                                                  name=m, targs=()), args=[], targs=())
+            close = N("if", v.line, cond=[N("un", v.line, op="!", e=use("isClosed"))], then=[use("close")], els=None)
+            body = [v, N("try", v.line, body=body, catches=[], fin=[close], void=True, held=v.pat.name)]
+        if not (catches or fin is not None or held):
+            self.err("a try needs a catch or a finally")
+        if held and not catches and fin is None:
+            fin = []
+        return N("try", line, body=body, catches=catches, fin=fin, void=void, held=None)
 
     def expr_or_wild(self):
         if self.c.k == "id" and self.c.v == "_":

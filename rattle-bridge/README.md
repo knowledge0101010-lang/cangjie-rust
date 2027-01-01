@@ -27,14 +27,30 @@ python3 -m cj2rt ../lessons/intermediate/03-Enums/script.cj -o out/enums
 | 클로저가 잡은 `var` | `Rc<RefCell<T>>` |
 | `Array` (조각이 원소를 공유), `HashMap` (삽입 순서) | `cj.rt`의 `CjArray`, `CjMap` |
 | 한글 등 ASCII 밖의 이름 | `이름` → `_uc774_ub984` (Rattle의 이름은 ASCII만 허용) |
-| 정수 넘침, 범위 밖 색인, 잡히지 않은 `throw` | 패닉 |
+| `throw`, 정수 넘침, 범위 밖 색인 | 예외를 잡는 프로그램에서는 `Err(cj::Thrown)`, 그 밖에는 패닉 |
+| `try`/`catch`/`finally` | 이름표 붙은 블록. `finally`는 `return`, `break`, `continue`로 나갈 때도 실행 |
+| `try (r = ..)` | 나갈 때 `isClosed()`가 거짓이면 `close()` |
+
+Rattle에서 패닉은 프로그램을 끝내고 `catch_unwind`는 `Err`를 내지 않습니다. 그래서 예외를 잡는 프로그램에서는 모든 함수, 람다, 생성자가 `Result`를 돌려줍니다. 예외를 잡지 않는 프로그램의 번역은 더 짧은 패닉 방식을 그대로 씁니다.
 
 ## 아직 거부하는 것
 
 - `spawn`, `synchronized`: 지금의 객체 표현(`Rc`)은 스레드 사이에 넘길 수 없습니다.
-- `try`/`catch`, 효과 처리기: Rattle에서 패닉은 프로그램을 끝내므로 `Result`로 바꾸는 단계가 필요합니다.
+- 효과 처리기(`perform`, `handle`, `resume`)
+- 하위 클래스가 있는 사용자 예외 클래스로 잡은 변수에서 `message`, `toString()`, `is`, 다시 던지기 외의 것 쓰기
+- `init` 안의 `try`에서 필드에 첫 값 넣기, 예외의 `message`를 가리는 필드, 스택 추적, `Error` 계열
 - 자식 객체를 부모 클래스 타입으로 쓰기, 실행 중 타입 검사, 추상 클래스, 매크로, `foreign`
 - `Float16`, `VArray`, 파일·네트워크·정규식·JSON·시간·난수 라이브러리
+
+## 공식 문서에서 확인하지 못한 예외의 세부 사항
+
+상속 관계, `toString()`의 `이름: 메시지` 형식, `close()` 조건은 창제 1.0.0 문서를 따랐습니다. 다음은 `cjc`로 확인해야 합니다.
+
+- 연산자가 던지는 예외: 0으로 나누기는 `ArithmeticException`, 넘침과 잘못된 시프트는 `OverflowException`으로 했습니다.
+- 언어가 스스로 던지는 예외의 `message`: 대부분 빈 문자열로 했습니다.
+- `getClassName()`을 재정의하지 않은 사용자 예외의 이름: 그 클래스의 이름으로 했습니다.
+- 자원이 닫히는 때: 같은 `try`의 `catch`보다 먼저로 했습니다.
+- `ConcurrentModificationException`의 상위 클래스: `Exception`으로 했습니다.
 
 ## 시험
 
@@ -43,7 +59,7 @@ python3 tests/run.py
 python3 tests/run.py /path/to/rattle
 ```
 
-두 번째 명령은 Rattle 저장소의 레퍼런스 파서도 돌립니다. 먼저 그 저장소의 `antt`에서 `cargo build --release`가 필요합니다.
+`run.py`는 모든 프로그램을 예외를 잡는 방식으로도 한 번 더 번역해서, 결과가 같은지 봅니다. 두 번째 명령은 Rattle 저장소의 레퍼런스 파서도 돌립니다. 먼저 그 저장소의 `antt`에서 `cargo build --release`가 필요합니다.
 
 | 검사 | 보이는 것 | 보이지 않는 것 |
 |---|---|---|
